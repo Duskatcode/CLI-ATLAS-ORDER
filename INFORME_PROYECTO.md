@@ -10,14 +10,16 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 - **MVP2 (Apply): completado** — [docs/mvp2-apply/](docs/mvp2-apply/README.md)
 - **MVP3 (Undo): completado** — [docs/mvp3-undo/](docs/mvp3-undo/README.md)
 - **MVP4 (Duplicados): completado** — [docs/mvp4-duplicates/](docs/mvp4-duplicates/README.md)
-- MVP5 (Config), MVP6 (Mover proyectos) y la TUI: pendientes.
+- **MVP5 (Config): completado, alcance reducido** — [docs/mvp5-config/](docs/mvp5-config/README.md) (sources + exclusions; categorías/colores/idioma diferidos)
+- MVP6 (Mover proyectos) y la TUI: pendientes.
 
 ## Inicio rápido
 
 ```bash
 cargo check && cargo clippy --all-targets && cargo test
-cargo run -- plan         # ver el plan de organización, sin mover nada
-cargo run -- apply        # mover archivos Ready, con confirmación interactiva
-cargo run -- undo         # revertir la última aplicación
-cargo run -- duplicates   # detectar y resolver duplicados por SHA-256
+cargo run -- config        # crea config.toml si falta, muestra fuentes/exclusiones
+cargo run -- plan          # ver el plan de organización, sin mover nada
+cargo run -- apply         # mover archivos Ready, con confirmación interactiva
+cargo run -- undo          # revertir la última aplicación
+cargo run -- duplicates    # detectar y resolver duplicados por SHA-256
 ```

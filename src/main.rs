@@ -12,7 +12,7 @@ fn main() {
         Some(Command::Apply) => app::run_apply(),
         Some(Command::Undo) => app::run_undo(),
         Some(Command::Duplicates) => app::run_duplicates(),
-        Some(Command::Config) => app::run_not_implemented("config", "MVP5"),
+        Some(Command::Config) => app::run_config(),
         None => {
             println!("Atlas-Order todavía no tiene interfaz TUI (llegará más adelante).");
             println!("Usa 'atlas-order plan' para ver el plan de organización, o 'atlas-order scan' para solo listar.");

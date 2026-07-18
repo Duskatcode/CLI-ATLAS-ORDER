@@ -27,6 +27,7 @@ pub enum Command {
     /// nombre) y pregunta, por cada copia adicional, si conservarla,
     /// eliminarla o renombrarla.
     Duplicates,
-    /// Gestiona la configuración. No implementado todavía: MVP5.
+    /// Crea ~/.atlas-order/config.toml si no existe, y muestra las
+    /// fuentes y exclusiones efectivas.
     Config,
 }

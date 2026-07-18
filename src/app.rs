@@ -5,18 +5,43 @@ use std::path::PathBuf;
 use crate::actions::{
     apply_ready_actions, find_latest_log, mark_as_undone, read_log, undo_moves, write_log,
 };
-use crate::config::default_sources;
+use crate::config::{
+    config_path, is_excluded, load_config, resolve_sources, write_default_config_if_missing,
+    AtlasConfig,
+};
 use crate::duplicates::{find_duplicate_groups, rename_with_suffix, DuplicateGroup};
 use crate::planner::build_plan;
 use crate::report::print_plan;
 use crate::scanner::scan_sources;
-use crate::types::ActionStatus;
+use crate::types::{ActionStatus, FileAction};
+
+fn excluded_by_config(config: &AtlasConfig, path: &std::path::Path) -> bool {
+    let filename = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    is_excluded(config, filename)
+}
+
+/// Construye el plan completo aplicando la configuración del usuario:
+/// fuentes resueltas contra `$HOME` y exclusiones filtradas.
+fn build_configured_plan(config: &AtlasConfig) -> Vec<FileAction> {
+    let sources = resolve_sources(config);
+    build_plan(&sources)
+        .into_iter()
+        .filter(|action| !excluded_by_config(config, &action.source))
+        .collect()
+}
 
 /// Comando `scan`: solo observa las carpetas fuente y lista lo
 /// encontrado, sin clasificar ni proponer destinos.
 pub fn run_scan() {
-    let sources = default_sources();
-    let entries = scan_sources(&sources);
+    let config = load_config();
+    let sources = resolve_sources(&config);
+    let entries: Vec<_> = scan_sources(&sources)
+        .into_iter()
+        .filter(|entry| !excluded_by_config(&config, &entry.path))
+        .collect();
 
     if entries.is_empty() {
         println!("No se encontraron elementos en las carpetas fuente.");
@@ -39,13 +64,42 @@ pub fn run_scan() {
 /// Comando `plan`: escanea, clasifica y muestra el plan completo.
 /// No modifica el sistema de archivos.
 pub fn run_plan() {
-    let sources = default_sources();
-    let actions = build_plan(&sources);
+    let config = load_config();
+    let actions = build_configured_plan(&config);
     print_plan(&actions);
 }
 
-pub fn run_not_implemented(command: &str, mvp: &str) {
-    println!("El comando '{command}' todavía no está implementado ({mvp}). Por ahora usa 'atlas-order plan'.");
+/// Comando `config`: crea `~/.atlas-order/config.toml` con valores
+/// por defecto si todavía no existe (nunca sobrescribe uno existente)
+/// y muestra la configuración efectiva: fuentes resueltas y
+/// exclusiones activas.
+pub fn run_config() {
+    let path = config_path();
+
+    match write_default_config_if_missing(&path) {
+        Ok(true) => println!(
+            "No existía configuración: se creó una por defecto en {}",
+            path.display()
+        ),
+        Ok(false) => println!("Archivo de configuración: {}", path.display()),
+        Err(err) => eprintln!("Aviso: no se pudo crear {}: {err}", path.display()),
+    }
+
+    let config = load_config();
+
+    println!("\nFuentes configuradas:");
+    for source in resolve_sources(&config) {
+        println!("  {}", source.display());
+    }
+
+    if config.exclusions.is_empty() {
+        println!("\nSin exclusiones configuradas.");
+    } else {
+        println!("\nExclusiones configuradas:");
+        for pattern in &config.exclusions {
+            println!("  {pattern}");
+        }
+    }
 }
 
 /// Comando `apply`: construye el plan, muestra un resumen y pide
@@ -54,8 +108,8 @@ pub fn run_not_implemented(command: &str, mvp: &str) {
 /// (`Conflict`, `SkippedProject`, `SkippedSensitive`,
 /// `SkippedUnknown`, `Review`) se queda exactamente donde está.
 pub fn run_apply() {
-    let sources = default_sources();
-    let actions = build_plan(&sources);
+    let config = load_config();
+    let actions = build_configured_plan(&config);
 
     let ready_count = count_status(&actions, ActionStatus::Ready);
     let conflict_count = count_status(&actions, ActionStatus::Conflict);
@@ -159,8 +213,8 @@ pub fn run_undo() {
 /// copia adicional. La primera ruta de cada grupo (orden alfabético)
 /// se trata como el "original" y nunca se toca automáticamente.
 pub fn run_duplicates() {
-    let sources = default_sources();
-    let actions = build_plan(&sources);
+    let config = load_config();
+    let actions = build_configured_plan(&config);
 
     let candidate_files: Vec<PathBuf> = actions
         .iter()
