@@ -9,7 +9,7 @@ fn main() {
     match cli.command {
         Some(Command::Scan) => app::run_scan(),
         Some(Command::Plan) => app::run_plan(),
-        Some(Command::Apply) => app::run_not_implemented("apply", "MVP2"),
+        Some(Command::Apply) => app::run_apply(),
         Some(Command::Undo) => app::run_not_implemented("undo", "MVP3"),
         Some(Command::Duplicates) => app::run_not_implemented("duplicates", "MVP4"),
         Some(Command::Config) => app::run_not_implemented("config", "MVP5"),

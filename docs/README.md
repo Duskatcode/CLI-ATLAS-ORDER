@@ -5,7 +5,7 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | Paso | Estado | Documentación |
 |---|---|---|
 | MVP1 — Scan y Plan | Completado | [mvp1-scan-plan/README.md](mvp1-scan-plan/README.md) |
-| MVP2 — Apply | Pendiente | — |
+| MVP2 — Apply | Completado | [mvp2-apply/README.md](mvp2-apply/README.md) |
 | MVP3 — Undo | Pendiente | — |
 | MVP4 — Duplicados (SHA-256) | Pendiente | — |
 | MVP5 — Configuración TOML | Pendiente | — |

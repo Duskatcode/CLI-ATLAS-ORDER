@@ -17,7 +17,8 @@ pub enum Command {
     Scan,
     /// Escanea, clasifica y muestra el plan completo de organización.
     Plan,
-    /// Aplica el plan (mover archivos). No implementado todavía: MVP2.
+    /// Aplica el plan: mueve únicamente las acciones en estado Ready,
+    /// previa confirmación interactiva.
     Apply,
     /// Deshace la última aplicación. No implementado todavía: MVP3.
     Undo,
