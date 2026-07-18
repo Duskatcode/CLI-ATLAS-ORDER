@@ -1,9 +1,12 @@
+use std::fs;
 use std::io::{self, Write};
+use std::path::PathBuf;
 
 use crate::actions::{
     apply_ready_actions, find_latest_log, mark_as_undone, read_log, undo_moves, write_log,
 };
 use crate::config::default_sources;
+use crate::duplicates::{find_duplicate_groups, rename_with_suffix, DuplicateGroup};
 use crate::planner::build_plan;
 use crate::report::print_plan;
 use crate::scanner::scan_sources;
@@ -147,6 +150,93 @@ pub fn run_undo() {
         println!(
             "El log no se marcó como deshecho porque quedaron elementos pendientes; puedes volver a ejecutar 'atlas-order undo'."
         );
+    }
+}
+
+/// Comando `duplicates`: escanea las fuentes, calcula SHA-256 de cada
+/// archivo elegible (nunca de proyectos, sensibles o symlinks) y, por
+/// cada grupo de contenido idéntico, pregunta qué hacer con cada
+/// copia adicional. La primera ruta de cada grupo (orden alfabético)
+/// se trata como el "original" y nunca se toca automáticamente.
+pub fn run_duplicates() {
+    let sources = default_sources();
+    let actions = build_plan(&sources);
+
+    let candidate_files: Vec<PathBuf> = actions
+        .iter()
+        .filter(|action| {
+            !matches!(
+                action.status,
+                ActionStatus::SkippedProject
+                    | ActionStatus::SkippedSensitive
+                    | ActionStatus::SkippedUnknown
+            ) && action.source.is_file()
+        })
+        .map(|action| action.source.clone())
+        .collect();
+
+    let groups = find_duplicate_groups(&candidate_files);
+
+    if groups.is_empty() {
+        println!("No se encontraron archivos duplicados.");
+        return;
+    }
+
+    println!(
+        "Se encontraron {} grupos de archivos duplicados (comparados por contenido, SHA-256).",
+        groups.len()
+    );
+
+    for group in &groups {
+        resolve_duplicate_group(group);
+    }
+}
+
+fn resolve_duplicate_group(group: &DuplicateGroup) {
+    let Some((original, duplicates)) = group.paths.split_first() else {
+        return;
+    };
+
+    println!("\n== Duplicado (hash {}...) ==", &group.hash[..12]);
+    println!("  Original (se conserva): {}", original.display());
+
+    for duplicate in duplicates {
+        println!("  Idéntico: {}", duplicate.display());
+        match ask_duplicate_action() {
+            DuplicateAction::Keep => println!("    -> conservado sin cambios"),
+            DuplicateAction::Delete => match fs::remove_file(duplicate) {
+                Ok(()) => println!("    -> eliminado"),
+                Err(err) => eprintln!("    -> no se pudo eliminar: {err}"),
+            },
+            DuplicateAction::Rename => match rename_with_suffix(duplicate) {
+                Ok(new_path) => println!("    -> renombrado a {}", new_path.display()),
+                Err(err) => eprintln!("    -> no se pudo renombrar: {err}"),
+            },
+        }
+    }
+}
+
+enum DuplicateAction {
+    Keep,
+    Delete,
+    Rename,
+}
+
+fn ask_duplicate_action() -> DuplicateAction {
+    print!("    ¿Qué hacer? [k]eep / [d]elete / [r]ename (Enter = keep, opción segura) ");
+    if io::stdout().flush().is_err() {
+        return DuplicateAction::Keep;
+    }
+
+    let mut input = String::new();
+    if io::stdin().read_line(&mut input).is_err() {
+        return DuplicateAction::Keep;
+    }
+
+    match input.trim().to_lowercase().as_str() {
+        "d" | "delete" | "eliminar" => DuplicateAction::Delete,
+        "r" | "rename" | "renombrar" => DuplicateAction::Rename,
+        _ => DuplicateAction::Keep,
     }
 }
 

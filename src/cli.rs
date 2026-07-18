@@ -23,7 +23,9 @@ pub enum Command {
     /// Deshace la última aplicación, restaurando cada archivo a su
     /// ubicación original, previa confirmación interactiva.
     Undo,
-    /// Busca archivos duplicados por hash. No implementado todavía: MVP4.
+    /// Busca archivos duplicados por contenido (SHA-256, nunca por
+    /// nombre) y pregunta, por cada copia adicional, si conservarla,
+    /// eliminarla o renombrarla.
     Duplicates,
     /// Gestiona la configuración. No implementado todavía: MVP5.
     Config,
