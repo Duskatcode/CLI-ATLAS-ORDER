@@ -1,96 +1,98 @@
-# TUI — Interfaz interactiva (v3: paneles persistentes + animaciones)
+# TUI — Interfaz interactiva (v4: todas las acciones a través de un único endpoint)
 
-**Estado: completado para el flujo principal (Plan → Revisión → Confirmación → Aplicación → Estado). Duplicados, undo, config y mover proyectos completos siguen siendo exclusivos de la CLI en esta versión.**
+**Estado: completado. Las seis acciones de Atlas-Order (Scan, Plan, Apply, Undo, Duplicates, Config) son alcanzables desde la TUI, cada una pasando por el mismo mecanismo de despacho.**
 
 ## Objetivo
 
-Dar a `atlas-order` (sin subcomando) una interfaz interactiva de paneles con `ratatui` + `crossterm`, navegable por teclado, que cubra el flujo principal descrito en el master prompt:
+Dar a `atlas-order` (sin subcomando) una interfaz interactiva de paneles con `ratatui` + `crossterm`, navegable por teclado, donde **toda acción de Atlas-Order se realice a través de la interfaz** — no solo un subconjunto — y donde cualquier acción nueva se integre por el mismo mecanismo, sin caminos especiales por fuera de él.
 
 ```
-Pantalla principal → Seleccionar acción → Escaneo → Planificación → Revisión → Confirmación → Aplicación → Reporte
+Pantalla principal → Seleccionar acción → Escaneo/Cálculo → Revisión → Confirmación → Aplicación → Estado
 ```
 
-## v2: rediseño a paneles persistentes (estilo lazygit)
+## v4: el endpoint unificado
 
-La v1 usaba pantallas completas que se reemplazaban entre sí (menú → lista → reporte). El usuario pidió un layout de paneles fijos, al estilo lazygit, y proporcionó un boceto: una caja externa "atlas order" con un sidebar de **Acciones** siempre visible a la izquierda, un panel principal grande a la derecha que cambia de contenido, y una barra de **Estado** abajo a la derecha con el resultado de la última operación y su backup/log.
+Hasta la versión anterior, la TUI solo cubría Plan y Apply (archivos `Ready`); el resto de comandos de la CLI (`scan`, `undo`, `duplicates`, `config`, mover proyectos dentro de `apply`) no tenían camino en la interfaz. Se pidió explícitamente que **toda acción pase por la interfaz**, y que cualquier acción sin representación ahí tenga "un endpoint" — es decir, un mecanismo único y consistente, no un método distinto por cada comando.
+
+### El endpoint (`ui/state.rs`)
+
+Dos funciones, una de salida y una de entrada, son el único camino de cualquier acción:
+
+- **`dispatch(kind: ActionKind)`** — el endpoint de salida. Recibe un `ActionKind` (`Scan`, `Plan`, `Apply`, `Undo`, `Duplicates` o `Config`), lanza un `std::thread::spawn` que ejecuta la lógica correspondiente (siempre reutilizando las mismas funciones que usa la CLI: `app::build_configured_plan`, `app::duplicate_candidates`, `actions::find_latest_log`, `config::write_default_config_if_missing`, etc.) y envía un `ActionOutput` por un `mpsc::channel`. Mientras tanto, `main_content` pasa a `Loading(kind)` con el spinner animado.
+- **`on_action_output(kind, output)`** — el endpoint de entrada, llamado desde `on_tick` cuando el canal entrega el resultado. Decide qué `MainContent` mostrar según `(kind, output)`. Agregar una acción nueva significa añadir una rama en `dispatch` y una rama aquí — nada más; no hay lógica de negocio duplicada en `ui/view.rs`, que solo dibuja lo que ya calculó el endpoint.
+
+Ninguna tecla del sidebar ejecuta nada directamente: todas pasan por `dispatch`.
+
+### Sidebar completo
 
 ```
-┌ atlas order ───────────────────────────────────┐
-│┌ Acciones ┐┌ Bienvenida / Plan ────────────────┐│
-││ Plan     ││ (presentación al iniciar, o la    ││
-││ Apply    ││  lista del plan con colores)       ││
-││ Salir    ││                                    ││
-││          │└────────────────────────────────────┘│
-││          │┌ Estado ────────────────────────────┐│
-││          ││ última operación + último backup   ││
-│└──────────┘└─────────────────────────────────────┘│
-└─────────────────────────────────────────────────┘
+Scan       -> listar lo que hay, sin clasificar
+Plan       -> revisar el plan de organización, sin modificar nada
+Apply      -> mover archivos Ready + proyectos confirmados uno a uno
+Undo       -> revertir la última aplicación
+Duplicates -> detectar y resolver duplicados por contenido (SHA-256)
+Config     -> crear/ver la configuración efectiva
+Salir      -> cerrar Atlas-Order
 ```
+
+### Qué hace cada acción en la TUI
+
+- **Scan** — lista de rutas sin clasificar (`[archivo]`/`[carpeta]`/`[symlink]`), navegable, solo lectura.
+- **Plan** — igual que antes: lista coloreada por `ActionStatus` con línea de conteos arriba, solo lectura.
+- **Apply** — dos fases, igual que la CLI:
+  1. Popup de confirmación por lotes para los archivos `Ready`.
+  2. Si el plan incluye carpetas de proyecto (`SkippedProject`), pasa a `ConfirmProjects`: un popup **por cada proyecto, uno a la vez** (nunca "sí a todos"), con una vista de progreso ("Proyecto 2/3") detrás. Al terminar, todos los movimientos (archivos + proyectos) se combinan en un único log, igual que en la CLI.
+- **Undo** — busca el último log no revertido; si no hay ninguno, lo dice y no hace nada. Si hay uno, muestra un popup con cuántos archivos se restaurarán; `y` ejecuta `actions::undo_moves` y marca el log como deshecho si se restauró todo.
+- **Duplicates** — calcula los grupos por SHA-256 (reutilizando `app::duplicate_candidates`, que excluye proyectos/sensibles/protegidos/backups/symlinks) y los aplana a una lista de "duplicados pendientes" (el original de cada grupo nunca aparece en la lista, nunca se toca). Navegación con `↑/↓`; `d` elimina el duplicado seleccionado, `r` lo renombra con sufijo (nunca sobrescribe); cualquier otra tecla lo deja "pendiente" — el mismo default seguro que la CLI.
+- **Config** — crea `~/.atlas-order/config.toml` si falta (nunca sobrescribe uno existente) y muestra fuentes/exclusiones efectivas.
 
 ## Cómo funciona
 
 ### Modelo (`ui/state.rs`)
 
-- **`Focus`** — qué panel recibe las teclas: `Sidebar` (siempre al iniciar) o `MainList` (tras elegir Plan/Apply, mientras se recorre la lista).
-- **`MainContent`** — qué muestra el panel principal: `Welcome` (presentación, al iniciar y al volver del panel de lista), `Loading { confirm_apply, receiver }` (el plan se está calculando en un hilo aparte) o `Plan { actions, list_state, confirm_apply }` (la lista ya calculada).
-- **`LastRun`** — resultado de la última vez que se ejecutó `apply` en esta sesión (resumen + ruta del log + `finished_at`), para la barra de Estado. `is_flashing()` compara `finished_at.elapsed()` contra `STATUS_FLASH_DURATION` (1.2s) para decidir si mostrarlo resaltado.
+- **`ActionKind`** — las seis acciones posibles; `SIDEBAR_ACTIONS` mapea cada una a su etiqueta.
+- **`Focus`** — `Sidebar` o `MainList`, qué panel recibe las teclas de navegación.
+- **`MainContent`** — qué muestra el panel principal: `Welcome`, `Loading(ActionKind)`, `Scan`, `Plan`, `ConfirmProjects`, `UndoEmpty`, `ConfirmUndo`, `Duplicates`, `Config`. Cada variante corresponde 1:1 a una etapa de alguna acción.
+- **`LastRun`** — resumen + ruta de log de la última operación mutable (`Apply` o `Undo`) en la sesión, para la barra de Estado, con el flash de 1.2s ya descrito en v3.
 
-### Flujo
+### Entrypoint y terminal (`ui/mod.rs`, sin cambios)
 
-1. Al iniciar: sidebar con foco, panel principal en `Welcome`, barra de Estado con "Todavía no se ejecutó ningún plan en esta sesión."
-2. `↑/↓`/`j/k` mueven la selección del sidebar; `Enter` sobre "Plan" o "Apply" lanza el cálculo del plan **en un hilo aparte** (`app::build_configured_plan`, la misma función que la CLI) y muestra `Loading` con un spinner animado mientras tanto. Cuando el hilo termina, `on_tick` recibe el resultado por el canal y pasa a `Plan` con el foco en la lista.
-3. Con foco en la lista: `↑/↓`/`j/k` recorren los elementos. `Esc`/`q` devuelve el foco al sidebar y el panel principal vuelve a `Welcome`. Si venía de "Apply", aparece un **popup centrado** pidiendo confirmación; `y` (si hay al menos un `Ready`) ejecuta `actions::apply_ready_actions` + `actions::write_log`, actualiza la barra de Estado (con un resaltado breve) y vuelve al sidebar. `n`/Esc cierra el popup sin mover nada.
-4. La barra de Estado es la única fuente visible de "¿se ejecutó algo y dónde quedó el backup?" — no hay una pantalla de reporte separada.
+`run()` activa el modo raw y la pantalla alterna, corre el loop de eventos con `event::poll` no bloqueante (tick de 80ms), y siempre restaura la terminal al salir.
 
-### Entrypoint y terminal (`ui/mod.rs`)
+## Animaciones (inspiradas en lazygit, sin cambios respecto a v3)
 
-`run()` activa el modo raw y la pantalla alterna de la terminal, corre el loop de eventos, y **siempre** restaura la terminal al salir, incluso ante error. El loop ya no bloquea esperando una tecla: usa `event::poll(timeout)` con un `TICK_RATE` de 80ms, así la pantalla se refresca sola aunque no llegue ninguna entrada — es lo que permite animar el spinner y el flash de la barra de Estado.
-
-## Animaciones (inspiradas en lazygit)
-
-Se pidió explícitamente tomar [lazygit](https://github.com/jesseduffield/lazygit) como referencia para detalles de proceso. Cuatro añadidos, todos reales (no cosméticos falsos):
-
-1. **Carga asíncrona del plan con spinner.** `load_plan` lanza `std::thread::spawn` que corre `build_configured_plan` y envía el resultado por un `mpsc::channel`. Mientras tanto, el panel principal muestra un spinner braille (`⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`, los mismos glifos que usa lazygit) que avanza un fotograma por tick. En una carpeta con pocos archivos el cálculo es tan rápido que el spinner apenas alcanza a rotar un par de fotogramas — se verificó forzando un árbol sintético de ~34.000 subcarpetas y capturando fotogramas sucesivos del spinner en pleno giro (`⠸` → `⠼`) mientras el hilo seguía trabajando de verdad.
-2. **Popup de confirmación centrado.** En vez del pie de texto plano de v2, la confirmación de `apply` ahora es un modal (`draw_confirm_popup` + `centered_rect`, con `Clear` antes de dibujar encima) superpuesto al contenido, con botones `y`/`n` resaltados en color — el mismo patrón de popups modales de lazygit.
-3. **Flash de la barra de Estado.** Justo después de que `apply` termina, el resumen se muestra en negrita con fondo verde durante `STATUS_FLASH_DURATION` (1.2s), y luego decae solo a texto verde simple. Verificado comparando los códigos ANSI de la línea justo después de confirmar (`\x1b[1m\x1b[38;5;0m\x1b[48;5;2m`, negrita+fondo) contra 1.4s después (`\x1b[38;5;2m`, solo color).
-4. **Cursor `❯`.** Tanto el sidebar como la lista del plan usan `highlight_symbol("❯ ")` de `ratatui` en vez de depender solo de un estilo invertido, el mismo indicador visual que usa lazygit en sus paneles.
-
-## Alcance (sin cambios respecto a versiones anteriores)
-
-- **Incluido**: sidebar de acciones, panel principal con presentación/spinner/lista coloreada, barra de estado con última operación + backup, popup de confirmación, animaciones de carga y de finalización.
-- **No incluido todavía**: mover proyectos completos (MVP6), duplicados (MVP4), undo (MVP3) y config (MVP5) dentro de la TUI. El sidebar solo lista lo que está realmente implementado.
-
-## Alcance (sin cambios respecto a v1)
-
-- **Incluido**: sidebar de acciones, panel principal con presentación/lista coloreada, barra de estado con última operación + backup.
-- **No incluido todavía**: mover proyectos completos (MVP6), duplicados (MVP4), undo (MVP3) y config (MVP5) dentro de la TUI. El sidebar solo lista lo que está realmente implementado.
+1. **Spinner de carga real** — cada `dispatch` corre en un hilo aparte; el spinner braille anima mientras tanto. Ahora cubre las seis acciones, no solo Plan/Apply (p. ej. `Duplicates` puede tardar de verdad si hay muchos archivos que hashear, y el spinner lo refleja).
+2. **Popups centrados** — no solo para Apply: `ConfirmProjects` y `ConfirmUndo` usan el mismo patrón (`Clear` + overlay).
+3. **Flash de la barra de Estado** — ahora también se dispara tras `Undo`, no solo tras `Apply`.
+4. **Cursor `❯`** — en el sidebar y en las listas de Scan/Plan/Duplicates.
 
 ## Verificación manual
 
-No hay tests automatizados para el loop de eventos ni el render (dependen de una terminal real; ver "Animaciones" arriba para cómo se comprobó cada una específicamente). Además del flujo completo:
+No hay tests automatizados para el loop de eventos ni el render. Se verificó end-to-end en `tmux`, con un `$HOME` temporal (nunca se tocaron carpetas reales de ningún usuario), cubriendo las seis acciones en una sola sesión:
 
-1. Pantalla inicial: caja "atlas order", sidebar "Acciones", panel "Bienvenida", barra "Estado" — coincide con el boceto proporcionado por el usuario.
-2. `↓` + `Enter` sobre "Apply": aparece `Loading` con spinner, luego la lista con conteos y el popup de confirmación centrado.
-3. `y`: el panel principal vuelve a "Bienvenida"; la barra de Estado muestra el resumen con flash verde que decae tras ~1.2s, más la ruta del log. En el sistema de archivos, el archivo apareció realmente movido.
-4. `q` desde el sidebar cierra la aplicación con la terminal restaurada a su estado normal.
-
-Todo verificado con un `$HOME` temporal, sin tocar carpetas reales de ningún usuario.
+1. **Scan**: mostró correctamente 4 elementos (1 carpeta, 3 archivos) sin clasificar.
+2. **Duplicates**: con dos archivos de contenido idéntico, detectó el par y lo listó como "pendiente"; `r` lo renombró (`copia2_copia1.txt`), verificado en el sistema de archivos.
+3. **Config**: creó `config.toml` y mostró las tres fuentes por defecto.
+4. **Apply**: con 3 archivos `Ready` + 1 carpeta de proyecto, el popup por lotes movió los archivos y luego apareció el popup individual del proyecto; tras confirmar ambos, los 4 elementos aparecieron movidos en el sistema de archivos real, en un log combinado.
+5. **Undo**: mostró "4 archivos serán restaurados", y tras confirmar, los 4 volvieron exactamente a su ubicación original — verificado en disco.
+6. **Undo otra vez**: mostró "No hay ninguna operación previa registrada para deshacer" — confirma que el log quedó marcado como consumido.
 
 ## Módulos involucrados
 
-`ui/mod.rs` (loop no bloqueante con tick), `ui/state.rs` (modelo `App`/`Focus`/`MainContent`/`LastRun`, hilo de carga, `on_tick`), `ui/view.rs` (layout de tres paneles + spinner + popup + flash, con `ratatui`). Sigue reutilizando `app::build_configured_plan`, `actions::apply_ready_actions` y `actions::write_log` sin duplicar lógica.
+`ui/mod.rs` (loop no bloqueante), `ui/state.rs` (el endpoint: `ActionKind`, `dispatch`, `on_action_output`, y el manejo de teclas de cada `MainContent`), `ui/view.rs` (un `draw_*` por variante de `MainContent`, más los popups). Reutiliza `app::build_configured_plan`, `app::duplicate_candidates`, `actions::*`, `config::*` y `duplicates::*` — la TUI no reimplementa ninguna regla de negocio, solo la presenta y la dispara.
 
 ## Decisiones de diseño
 
-- **Paneles persistentes en vez de pantallas completas**: el sidebar nunca desaparece, coincide con el boceto del usuario y con el modelo mental de lazygit.
-- **La barra de Estado reemplaza a una pantalla de "Reporte"**: mostrar el resultado como un dato persistente de la sesión (con un flash de "esto acaba de pasar") en vez de una pantalla que hay que "cerrar".
-- **`return_to_sidebar` resetea `main_content` a `Welcome`**: evita arrastrar una lista obsoleta; la próxima vez que se elija Plan/Apply, se recalcula desde cero (con su propio `Loading`).
-- **`y` para confirmar Apply se ignora si no hay archivos `Ready`**: evita escribir un log vacío por una pulsación accidental; el popup lo indica explícitamente.
-- **El hilo de carga no se cancela, se ignora**: si el usuario presiona `Esc`/`q` mientras `Loading` está activo, `main_content` cambia a `Welcome` y el `Receiver` se suelta; el hilo en segundo plano termina igual (no hay forma segura de interrumpir un `fs::read_dir` a mitad de camino) pero su `send()` simplemente falla en silencio — no hay fuga ni bloqueo.
-- **Spinner sin dependencia externa**: los fotogramas braille están escritos a mano en una constante; no se agregó una librería de spinners solo para diez caracteres.
+- **Un solo endpoint de entrada y uno de salida**: `dispatch`/`on_action_output` son el único lugar donde se decide qué hacer con cada `ActionKind`. Añadir una séptima acción no requiere tocar `on_key_sidebar` ni `ui/mod.rs`, solo agregar una rama en cada uno de esos dos métodos.
+- **`duplicate_candidates` se extrajo a `app.rs`** para que la CLI y la TUI apliquen exactamente el mismo criterio de exclusión (de paso se corrigió que no excluía `Protected` ni `Backup`, un vacío heredado de antes de que esas categorías existieran).
+- **`Apply` con proyectos usa un estado propio (`ConfirmProjects`) en vez de reutilizar `Plan`**: la semántica es distinta (una confirmación por elemento, con progreso, nunca "sí a todos"), así que mezclarlo con la lista de `Plan` hubiera sido forzado.
+- **`Duplicates` nunca pregunta con un popup por cada decisión**: a diferencia de Apply/Undo/proyectos (acciones de una sola vez), resolver duplicados es una tarea de navegar y decidir varias veces seguidas; un popup por cada `d`/`r` hubiera sido más lento que útil. La seguridad viene de que el default (cualquier tecla que no sea `d`/`r`) es "no hacer nada".
+- **El hilo de `dispatch` no se cancela, se ignora**: igual que en v3, si el usuario sale de `Loading` con Esc, el hilo en segundo plano termina solo y su `send()` falla en silencio.
 
-## Próximos pasos naturales para la TUI
+## Alcance restante
 
-- Confirmación por proyecto dentro de la TUI (hoy solo cubre archivos `Ready`).
-- Pantallas/paneles para `duplicates`, `undo` y `config`, integrados al mismo sidebar (con sus propios `Loading`/popups reutilizando la misma infraestructura).
+No queda ninguna acción de la CLI sin representación en la TUI. Los próximos pasos naturales son de refinamiento, no de cobertura:
+
 - Colores/tema configurables (retomaría el campo `colores` de MVP5, diferido por falta de consumidor).
+- Selección múltiple en `Duplicates` (hoy es de a un elemento por vez).
+- Historial de logs navegable en `Undo` (hoy solo ofrece el más reciente, igual que la CLI).

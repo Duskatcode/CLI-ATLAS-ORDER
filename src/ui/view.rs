@@ -1,12 +1,15 @@
-use ratatui::layout::{Constraint, Direction, Layout, Rect};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
 use crate::types::{ActionStatus, FileAction};
 
-use super::state::{App, Focus, MainContent, SIDEBAR_ACTIONS, SPINNER_FRAMES};
+use super::state::{
+    ActionKind, App, ConfigSnapshot, DuplicateItem, DuplicateResolution, Focus, MainContent,
+    QUIT_LABEL, SIDEBAR_ACTIONS, SPINNER_FRAMES,
+};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let outer = title_block("atlas order");
@@ -21,13 +24,17 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     draw_sidebar(frame, app, columns[0]);
     draw_right_column(frame, app, columns[1]);
 
-    if let MainContent::Plan {
-        actions,
-        confirm_apply: true,
-        ..
-    } = &app.main_content
-    {
-        draw_confirm_popup(frame, actions);
+    match &app.main_content {
+        MainContent::Plan {
+            actions,
+            confirm_apply: true,
+            ..
+        } => draw_confirm_apply_popup(frame, actions),
+        MainContent::ConfirmProjects {
+            projects, current, ..
+        } => draw_confirm_project_popup(frame, projects, *current),
+        MainContent::ConfirmUndo { moves, .. } => draw_confirm_undo_popup(frame, moves.len()),
+        _ => {}
     }
 }
 
@@ -54,6 +61,17 @@ fn status_label(status: ActionStatus) -> &'static str {
         ActionStatus::SkippedBackup => "Backup",
         ActionStatus::SkippedUnknown => "Unknown",
         ActionStatus::Review => "Review",
+    }
+}
+
+fn loading_label(kind: ActionKind) -> &'static str {
+    match kind {
+        ActionKind::Scan => "Escaneando las carpetas fuente...",
+        ActionKind::Plan => "Calculando el plan...",
+        ActionKind::Apply => "Calculando el plan...",
+        ActionKind::Undo => "Buscando el último backup...",
+        ActionKind::Duplicates => "Calculando hashes SHA-256...",
+        ActionKind::Config => "Preparando la configuración...",
     }
 }
 
@@ -84,13 +102,15 @@ fn focused_block(title: &str, focused: bool) -> Block<'_> {
         .border_style(Style::default().fg(border_color))
 }
 
-/// Panel izquierdo: las acciones disponibles (Plan / Apply / Salir),
-/// siempre visible, igual que el panel de comandos de lazygit.
+/// Panel izquierdo: todas las acciones de Atlas-Order alcanzables
+/// desde la TUI, siempre visible, igual que el panel de comandos de
+/// lazygit. No hay ninguna acción que viva fuera de esta lista.
 fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
-    let items: Vec<ListItem> = SIDEBAR_ACTIONS
+    let mut items: Vec<ListItem> = SIDEBAR_ACTIONS
         .iter()
-        .map(|label| ListItem::new(format!(" {label}")))
+        .map(|(label, _)| ListItem::new(format!(" {label}")))
         .collect();
+    items.push(ListItem::new(format!(" {QUIT_LABEL}")));
 
     let list = List::new(items)
         .block(focused_block("Acciones", app.focus == Focus::Sidebar))
@@ -101,7 +121,7 @@ fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         );
 
-    let mut list_state = ratatui::widgets::ListState::default();
+    let mut list_state = ListState::default();
     list_state.select(Some(app.sidebar_index));
     frame.render_stateful_widget(list, area, &mut list_state);
 }
@@ -116,18 +136,30 @@ fn draw_right_column(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_status_bar(frame, app, rows[1]);
 }
 
-/// Panel principal: presentación al iniciar, spinner mientras se
-/// calcula el plan en segundo plano, o la lista con colores por
-/// estado una vez listo.
 fn draw_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
     match &mut app.main_content {
         MainContent::Welcome => draw_welcome(frame, area),
-        MainContent::Loading { .. } => draw_loading(frame, area, app.spinner_frame),
+        MainContent::Loading(kind) => draw_loading(frame, area, *kind, app.spinner_frame),
+        MainContent::Scan {
+            entries,
+            list_state,
+        } => draw_scan(frame, area, entries, list_state),
         MainContent::Plan {
             actions,
             list_state,
             ..
         } => draw_plan(frame, area, actions, list_state),
+        MainContent::ConfirmProjects {
+            projects, current, ..
+        } => draw_projects_progress(frame, area, projects, *current),
+        MainContent::UndoEmpty(message) => draw_message(frame, area, "Undo", message),
+        MainContent::ConfirmUndo { log_path, moves } => {
+            draw_undo_preview(frame, area, log_path, moves.len())
+        }
+        MainContent::Duplicates { items, list_state } => {
+            draw_duplicates(frame, area, items, list_state)
+        }
+        MainContent::Config(snapshot) => draw_config(frame, area, snapshot),
     }
 }
 
@@ -149,9 +181,13 @@ fn draw_welcome(frame: &mut Frame, area: Rect) {
             "Selecciona una acción en el panel izquierdo:",
             Style::default().add_modifier(Modifier::BOLD),
         )),
-        Line::from("  Plan   -> revisar el plan de organización, sin modificar nada"),
-        Line::from("  Apply  -> mover los archivos Ready, con confirmación"),
-        Line::from("  Salir  -> cerrar Atlas-Order"),
+        Line::from("  Scan       -> listar lo que hay, sin clasificar"),
+        Line::from("  Plan       -> revisar el plan de organización, sin modificar nada"),
+        Line::from("  Apply      -> mover los archivos Ready y proyectos confirmados"),
+        Line::from("  Undo       -> revertir la última aplicación"),
+        Line::from("  Duplicates -> detectar y resolver duplicados por contenido"),
+        Line::from("  Config     -> ver/crear la configuración"),
+        Line::from("  Salir      -> cerrar Atlas-Order"),
     ];
 
     let paragraph = Paragraph::new(lines)
@@ -161,28 +197,82 @@ fn draw_welcome(frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
-/// Spinner animado (mismo estilo braille que lazygit) mientras el
-/// plan se calcula en un hilo aparte. El hilo es real: en una carpeta
+/// Spinner animado (mismo estilo braille que lazygit) mientras una
+/// acción corre en un hilo aparte. El hilo es real: en una carpeta
 /// grande, esto gira de verdad en vez de congelar la pantalla.
-fn draw_loading(frame: &mut Frame, area: Rect, spinner_frame: usize) {
+fn draw_loading(frame: &mut Frame, area: Rect, kind: ActionKind, spinner_frame: usize) {
     let glyph = SPINNER_FRAMES[spinner_frame % SPINNER_FRAMES.len()];
     let line = Line::from(Span::styled(
-        format!("{glyph} Calculando el plan..."),
+        format!("{glyph} {}", loading_label(kind)),
         Style::default()
             .fg(Color::Cyan)
             .add_modifier(Modifier::BOLD),
     ));
 
-    let paragraph = Paragraph::new(line).block(focused_block("Plan", true));
+    let paragraph = Paragraph::new(line).block(focused_block("Cargando", true));
     frame.render_widget(paragraph, area);
 }
 
-fn draw_plan(
+fn draw_message(frame: &mut Frame, area: Rect, title: &str, message: &str) {
+    let lines = vec![
+        Line::from(String::new()),
+        Line::from(message.to_string()),
+        Line::from(String::new()),
+        Line::from(Span::styled(
+            "Presiona cualquier tecla para volver.",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+    let paragraph = Paragraph::new(lines)
+        .block(focused_block(title, true))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+fn draw_scan(
     frame: &mut Frame,
     area: Rect,
-    actions: &[FileAction],
-    list_state: &mut ratatui::widgets::ListState,
+    entries: &[crate::scanner::ScanEntry],
+    list_state: &mut ListState,
 ) {
+    if entries.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No se encontró nada en las carpetas fuente configuradas.")
+                .block(focused_block("Scan", true))
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+
+    let items: Vec<ListItem> = entries
+        .iter()
+        .map(|entry| {
+            let kind = if entry.is_symlink {
+                ("symlink", Color::DarkGray)
+            } else if entry.is_dir {
+                ("carpeta", Color::Cyan)
+            } else {
+                ("archivo", Color::White)
+            };
+            let line = Line::from(vec![
+                Span::styled(format!("[{:<7}] ", kind.0), Style::default().fg(kind.1)),
+                Span::raw(entry.path.display().to_string()),
+            ]);
+            ListItem::new(line)
+        })
+        .collect();
+
+    let title = format!("Scan ({} elementos)", entries.len());
+    let list = List::new(items)
+        .block(focused_block(&title, true))
+        .highlight_symbol("❯ ")
+        .highlight_style(Style::default().add_modifier(Modifier::BOLD));
+
+    frame.render_stateful_widget(list, area, list_state);
+}
+
+fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: &mut ListState) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(0)])
@@ -242,40 +332,227 @@ fn draw_plan(
     frame.render_stateful_widget(list, rows[1], list_state);
 }
 
-/// Popup centrado, estilo lazygit, para confirmar `apply`. Se dibuja
-/// por encima de todo lo demás en `draw`, con `Clear` debajo para que
-/// no se mezcle con el contenido que tapa.
-fn draw_confirm_popup(frame: &mut Frame, actions: &[FileAction]) {
+fn draw_projects_progress(frame: &mut Frame, area: Rect, projects: &[FileAction], current: usize) {
+    let lines: Vec<Line> = projects
+        .iter()
+        .enumerate()
+        .map(|(i, project)| {
+            let style = match i.cmp(&current) {
+                std::cmp::Ordering::Less => Style::default().fg(Color::DarkGray),
+                std::cmp::Ordering::Equal => Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+                std::cmp::Ordering::Greater => Style::default().fg(Color::White),
+            };
+            Line::from(Span::styled(project.source.display().to_string(), style))
+        })
+        .collect();
+
+    let title = format!(
+        "Proyectos ({}/{})",
+        current.min(projects.len()),
+        projects.len()
+    );
+    let paragraph = Paragraph::new(lines)
+        .block(focused_block(&title, true))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+fn draw_undo_preview(frame: &mut Frame, area: Rect, log_path: &std::path::Path, count: usize) {
+    let lines = vec![
+        Line::from(format!("Log: {}", log_path.display())),
+        Line::from(String::new()),
+        Line::from(format!(
+            "{count} archivos serán restaurados a su ubicación original."
+        )),
+    ];
+    let paragraph = Paragraph::new(lines)
+        .block(focused_block("Undo", true))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+fn duplicate_resolution_label(resolution: &Option<DuplicateResolution>) -> (String, Color) {
+    match resolution {
+        None => ("pendiente".to_string(), Color::Yellow),
+        Some(DuplicateResolution::Deleted) => ("eliminado".to_string(), Color::Red),
+        Some(DuplicateResolution::Renamed(path)) => {
+            (format!("renombrado a {}", path.display()), Color::Blue)
+        }
+        Some(DuplicateResolution::Failed(err)) => (format!("error: {err}"), Color::Red),
+    }
+}
+
+fn draw_duplicates(
+    frame: &mut Frame,
+    area: Rect,
+    items: &[DuplicateItem],
+    list_state: &mut ListState,
+) {
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No se encontraron archivos duplicados.")
+                .block(focused_block("Duplicates", true))
+                .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .split(area);
+
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            "d: eliminar duplicado seleccionado · r: renombrarlo · flechas: moverse",
+            Style::default().fg(Color::DarkGray),
+        ))),
+        rows[0],
+    );
+
+    let list_items: Vec<ListItem> = items
+        .iter()
+        .map(|item| {
+            let (label, color) = duplicate_resolution_label(&item.resolution);
+            let line = Line::from(vec![
+                Span::styled(format!("[{label:<28}] "), Style::default().fg(color)),
+                Span::raw(item.duplicate.display().to_string()),
+                Span::styled(" (idéntico a ", Style::default().fg(Color::DarkGray)),
+                Span::styled(
+                    item.original.display().to_string(),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(")", Style::default().fg(Color::DarkGray)),
+            ]);
+            ListItem::new(line)
+        })
+        .collect();
+
+    let title = format!("Duplicates ({} elementos)", items.len());
+    let list = List::new(list_items)
+        .block(focused_block(&title, true))
+        .highlight_symbol("❯ ")
+        .highlight_style(Style::default().add_modifier(Modifier::BOLD));
+
+    frame.render_stateful_widget(list, rows[1], list_state);
+}
+
+fn draw_config(frame: &mut Frame, area: Rect, snapshot: &ConfigSnapshot) {
+    let mut lines = vec![
+        Line::from(if snapshot.created {
+            format!(
+                "No existía configuración: se creó una por defecto en {}",
+                snapshot.path.display()
+            )
+        } else {
+            format!("Archivo de configuración: {}", snapshot.path.display())
+        }),
+        Line::from(String::new()),
+        Line::from(Span::styled(
+            "Fuentes configuradas:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )),
+    ];
+    for source in &snapshot.sources {
+        lines.push(Line::from(format!("  {}", source.display())));
+    }
+
+    lines.push(Line::from(String::new()));
+    if snapshot.exclusions.is_empty() {
+        lines.push(Line::from("Sin exclusiones configuradas."));
+    } else {
+        lines.push(Line::from(Span::styled(
+            "Exclusiones configuradas:",
+            Style::default().add_modifier(Modifier::BOLD),
+        )));
+        for pattern in &snapshot.exclusions {
+            lines.push(Line::from(format!("  {pattern}")));
+        }
+    }
+
+    let paragraph = Paragraph::new(lines)
+        .block(focused_block("Config", true))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+/// Popup centrado, estilo lazygit. Se dibuja por encima de todo lo
+/// demás en `draw`, con `Clear` debajo para que no se mezcle con el
+/// contenido que tapa.
+fn popup_area(area: Rect, height: u16) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(height),
+            Constraint::Min(0),
+        ])
+        .split(area);
+
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage(25),
+            Constraint::Percentage(50),
+            Constraint::Percentage(25),
+        ])
+        .split(vertical[1]);
+
+    horizontal[1]
+}
+
+fn render_popup(frame: &mut Frame, area: Rect, lines: Vec<Line<'static>>) {
+    frame.render_widget(Clear, area);
+    let popup = Paragraph::new(lines).alignment(Alignment::Center).block(
+        Block::default()
+            .title(Span::styled(
+                " Confirmar ",
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            ))
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(Color::Yellow)),
+    );
+    frame.render_widget(popup, area);
+}
+
+fn yes_no_line(yes_label: &str) -> Line<'static> {
+    Line::from(vec![
+        Span::styled(
+            " y ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw(format!("  {yes_label}     ")),
+        Span::styled(
+            " n / Esc ",
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Red)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  Cancelar"),
+    ])
+}
+
+fn draw_confirm_apply_popup(frame: &mut Frame, actions: &[FileAction]) {
     let has_ready = actions
         .iter()
         .any(|action| action.status == ActionStatus::Ready);
     let ready_count = App::count_by_status(actions, ActionStatus::Ready);
-
-    let area = centered_rect(50, 7, frame.area());
-    frame.render_widget(Clear, area);
+    let area = popup_area(frame.area(), 7);
 
     let lines = if has_ready {
         vec![
             Line::from(format!("¿Mover {ready_count} archivos Ready?")),
             Line::from(String::new()),
-            Line::from(vec![
-                Span::styled(
-                    " y ",
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Green)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  Sí     "),
-                Span::styled(
-                    " n / Esc ",
-                    Style::default()
-                        .fg(Color::Black)
-                        .bg(Color::Red)
-                        .add_modifier(Modifier::BOLD),
-                ),
-                Span::raw("  Cancelar"),
-            ]),
+            yes_no_line("Sí"),
         ]
     } else {
         vec![
@@ -290,53 +567,44 @@ fn draw_confirm_popup(frame: &mut Frame, actions: &[FileAction]) {
             )),
         ]
     };
-
-    let popup = Paragraph::new(lines)
-        .alignment(ratatui::layout::Alignment::Center)
-        .block(
-            Block::default()
-                .title(Span::styled(
-                    " Confirmar ",
-                    Style::default()
-                        .fg(Color::Yellow)
-                        .add_modifier(Modifier::BOLD),
-                ))
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Yellow)),
-        );
-
-    frame.render_widget(popup, area);
+    render_popup(frame, area, lines);
 }
 
-/// Calcula un `Rect` centrado dentro de `area`, del tamaño relativo
-/// pedido en porcentaje. Patrón estándar de popups en ratatui.
-fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Min(0),
-            Constraint::Length(height),
-            Constraint::Min(0),
-        ])
-        .split(area);
+fn draw_confirm_project_popup(frame: &mut Frame, projects: &[FileAction], current: usize) {
+    let Some(project) = projects.get(current) else {
+        return;
+    };
+    let (Some(parent), Some(name)) = (project.source.parent(), project.source.file_name()) else {
+        return;
+    };
+    let destination = parent.join("Projects").join(name);
+    let area = popup_area(frame.area(), 8);
 
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1]);
+    let lines = vec![
+        Line::from(format!("Proyecto {}/{}", current + 1, projects.len())),
+        Line::from(project.source.display().to_string()),
+        Line::from(format!("-> {}", destination.display())),
+        Line::from(String::new()),
+        yes_no_line("Mover"),
+    ];
+    render_popup(frame, area, lines);
+}
 
-    horizontal[1]
+fn draw_confirm_undo_popup(frame: &mut Frame, count: usize) {
+    let area = popup_area(frame.area(), 7);
+    let lines = vec![
+        Line::from(format!(
+            "¿Restaurar {count} archivos a su ubicación original?"
+        )),
+        Line::from(String::new()),
+        yes_no_line("Sí"),
+    ];
+    render_popup(frame, area, lines);
 }
 
 /// Barra inferior derecha: si la última operación se ejecutó y dónde
 /// quedó su log/backup. Justo después de terminar, se resalta
-/// ("flash") un instante antes de asentarse en su color normal —
-/// la misma sensación de "esto acaba de pasar" que da lazygit al
-/// terminar un comando.
+/// ("flash") un instante antes de asentarse en su color normal.
 fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let lines = match &app.last_run {
         Some(last_run) => {
@@ -354,7 +622,7 @@ fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect) {
                 summary_style,
             ))];
             let log_line = match &last_run.log_path {
-                Some(path) => format!("Último backup: {}", path.display()),
+                Some(path) => format!("Log: {}", path.display()),
                 None => "Sin backup (no se movió ningún archivo).".to_string(),
             };
             lines.push(Line::from(Span::styled(
