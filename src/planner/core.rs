@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::classifier::{
     classify_extension, is_loose_code, is_protected_directory_name, is_sensitive,
+    sensitive_keyword_in_name,
 };
 use crate::projects::is_project;
 use crate::scanner::{scan_sources, ScanEntry};
@@ -80,12 +81,19 @@ fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
         );
     }
 
+    let reason = match sensitive_keyword_in_name(filename) {
+        Some(keyword) => {
+            format!("revisión recomendada: posible contenido sensible (palabra clave: '{keyword}')")
+        }
+        None => "carpeta sin marcadores de proyecto: requiere revisión manual".to_string(),
+    };
+
     FileAction::new(
         entry.path,
         None,
         Categoria::Review,
         ActionStatus::Review,
-        Some("carpeta sin marcadores de proyecto: requiere revisión manual".to_string()),
+        Some(reason),
     )
 }
 
@@ -219,6 +227,20 @@ mod tests {
         let plan = build_plan(std::slice::from_ref(&src));
         assert_eq!(plan[0].categoria, Categoria::Projects);
         assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_con_palabra_clave_sensible_tiene_motivo_especifico() {
+        let src = temp_source("keyword-dir");
+        fs::create_dir_all(src.join("Documentos Mdental")).unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert_eq!(plan[0].status, ActionStatus::Review);
+        let reason = plan[0].reason.as_ref().unwrap();
+        assert!(reason.contains("posible contenido sensible"));
 
         fs::remove_dir_all(&src).unwrap();
     }

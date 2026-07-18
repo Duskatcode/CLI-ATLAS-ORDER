@@ -62,6 +62,42 @@ pub fn is_protected_directory_name(name: &str) -> bool {
     PROTECTED_DIRECTORY_NAMES.contains(&name.to_lowercase().as_str())
 }
 
+/// Palabras que, dentro de un nombre de carpeta, sugieren contenido
+/// personal o de negocio delicado (salud, legal, financiero) aunque
+/// ningún archivo individual dispare `is_sensitive`. No cambia el
+/// comportamiento (la carpeta ya no se movía, por no ser proyecto):
+/// solo hace que el motivo mostrado sea más específico que un genérico
+/// "requiere revisión manual".
+const SENSITIVE_NAME_KEYWORDS: &[&str] = &[
+    "dental",
+    "medico",
+    "médico",
+    "medica",
+    "médica",
+    "clinica",
+    "clínica",
+    "salud",
+    "legal",
+    "tax",
+    "impuestos",
+    "financiero",
+    "financiera",
+    "contable",
+    "contabilidad",
+    "nomina",
+    "nómina",
+    "confidencial",
+];
+
+/// Si `name` contiene alguna palabra clave sensible, devuelve cuál.
+pub fn sensitive_keyword_in_name(name: &str) -> Option<&'static str> {
+    let lower = name.to_lowercase();
+    SENSITIVE_NAME_KEYWORDS
+        .iter()
+        .find(|keyword| lower.contains(*keyword))
+        .copied()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -102,5 +138,18 @@ mod tests {
         assert!(is_protected_directory_name("node_modules"));
         assert!(is_protected_directory_name(".cache"));
         assert!(!is_protected_directory_name("vacaciones"));
+    }
+
+    #[test]
+    fn detecta_palabra_clave_sensible_en_nombre_de_carpeta() {
+        assert_eq!(
+            sensitive_keyword_in_name("Documentos Mdental"),
+            Some("dental")
+        );
+        assert_eq!(
+            sensitive_keyword_in_name("Carpeta Legal 2026"),
+            Some("legal")
+        );
+        assert_eq!(sensitive_keyword_in_name("Fotos de vacaciones"), None);
     }
 }
