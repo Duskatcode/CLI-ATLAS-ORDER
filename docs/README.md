@@ -11,6 +11,7 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | MVP5 — Configuración TOML | Completado (alcance reducido, ver detalle) | [mvp5-config/README.md](mvp5-config/README.md) |
 | MVP6 — Mover proyectos completos | Completado | [mvp6-move-projects/README.md](mvp6-move-projects/README.md) |
 | TUI (ratatui + crossterm) | Completado v1 (flujo principal; duplicados/undo/config/proyectos pendientes en la TUI) | [tui/README.md](tui/README.md) |
+| Normalización mejorada (6 propuestas) | Completado | [normalizacion-mejorada/README.md](normalizacion-mejorada/README.md) |
 
 ## Cómo se organiza esto
 
