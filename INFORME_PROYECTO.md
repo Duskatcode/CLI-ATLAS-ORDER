@@ -8,7 +8,8 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 
 - **MVP1 (Scan/Plan): completado** — [docs/mvp1-scan-plan/](docs/mvp1-scan-plan/README.md)
 - **MVP2 (Apply): completado** — [docs/mvp2-apply/](docs/mvp2-apply/README.md)
-- MVP3 (Undo), MVP4 (Duplicados), MVP5 (Config), MVP6 (Mover proyectos) y la TUI: pendientes.
+- **MVP3 (Undo): completado** — [docs/mvp3-undo/](docs/mvp3-undo/README.md)
+- MVP4 (Duplicados), MVP5 (Config), MVP6 (Mover proyectos) y la TUI: pendientes.
 
 ## Inicio rápido
 
@@ -16,4 +17,5 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 cargo check && cargo clippy --all-targets && cargo test
 cargo run -- plan     # ver el plan de organización, sin mover nada
 cargo run -- apply    # mover archivos Ready, con confirmación interactiva
+cargo run -- undo     # revertir la última aplicación
 ```

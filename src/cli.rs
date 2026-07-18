@@ -20,7 +20,8 @@ pub enum Command {
     /// Aplica el plan: mueve únicamente las acciones en estado Ready,
     /// previa confirmación interactiva.
     Apply,
-    /// Deshace la última aplicación. No implementado todavía: MVP3.
+    /// Deshace la última aplicación, restaurando cada archivo a su
+    /// ubicación original, previa confirmación interactiva.
     Undo,
     /// Busca archivos duplicados por hash. No implementado todavía: MVP4.
     Duplicates,

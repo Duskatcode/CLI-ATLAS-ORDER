@@ -1,6 +1,8 @@
 use std::io::{self, Write};
 
-use crate::actions::{apply_ready_actions, write_log};
+use crate::actions::{
+    apply_ready_actions, find_latest_log, mark_as_undone, read_log, undo_moves, write_log,
+};
 use crate::config::default_sources;
 use crate::planner::build_plan;
 use crate::report::print_plan;
@@ -86,6 +88,65 @@ pub fn run_apply() {
         for (path, error) in &result.failed {
             println!("  {} -> error: {error}", path.display());
         }
+    }
+}
+
+/// Comando `undo`: busca el último log de aplicación no revertido,
+/// pide confirmación y restaura cada archivo a su ubicación original.
+/// Nunca sobrescribe: si algo ya ocupa el lugar original, o el
+/// archivo ya no está en el destino registrado, esa entrada se
+/// omite y se reporta en vez de forzarse.
+pub fn run_undo() {
+    let Some(log_path) = find_latest_log() else {
+        println!("No hay ninguna operación previa registrada para deshacer.");
+        return;
+    };
+
+    let log = match read_log(&log_path) {
+        Ok(log) => log,
+        Err(err) => {
+            eprintln!("No se pudo leer el log {}: {err}", log_path.display());
+            return;
+        }
+    };
+
+    if log.moves.is_empty() {
+        println!("El último log no registró ningún movimiento. Nada que deshacer.");
+        return;
+    }
+
+    println!(
+        "Se restaurarán {} archivos a su ubicación original.",
+        log.moves.len()
+    );
+    println!("Log: {}", log_path.display());
+
+    if !confirm("¿Continuar? [y/N] ") {
+        println!("Operación cancelada. No se restauró nada.");
+        return;
+    }
+
+    let result = undo_moves(&log.moves);
+
+    println!(
+        "{} archivos restaurados correctamente.",
+        result.restored.len()
+    );
+    if !result.skipped.is_empty() {
+        println!("{} archivos omitidos:", result.skipped.len());
+        for (path, reason) in &result.skipped {
+            println!("  {} -> {reason}", path.display());
+        }
+    }
+
+    if result.restored.len() == log.moves.len() {
+        if let Err(err) = mark_as_undone(&log_path) {
+            eprintln!("Aviso: no se pudo marcar el log como deshecho: {err}");
+        }
+    } else {
+        println!(
+            "El log no se marcó como deshecho porque quedaron elementos pendientes; puedes volver a ejecutar 'atlas-order undo'."
+        );
     }
 }
 
