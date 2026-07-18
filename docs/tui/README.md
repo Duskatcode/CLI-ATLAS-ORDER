@@ -1,6 +1,6 @@
-# TUI — Interfaz interactiva (v1)
+# TUI — Interfaz interactiva (v2: paneles persistentes)
 
-**Estado: completado para el flujo principal (Plan → Revisión → Confirmación → Aplicación → Reporte). Duplicados, undo, config y mover proyectos completos siguen siendo exclusivos de la CLI en esta versión.**
+**Estado: completado para el flujo principal (Plan → Revisión → Confirmación → Aplicación → Estado). Duplicados, undo, config y mover proyectos completos siguen siendo exclusivos de la CLI en esta versión.**
 
 ## Objetivo
 
@@ -10,50 +10,69 @@ Dar a `atlas-order` (sin subcomando) una interfaz interactiva de paneles con `ra
 Pantalla principal → Seleccionar acción → Escaneo → Planificación → Revisión → Confirmación → Aplicación → Reporte
 ```
 
-## Alcance de esta primera versión
+## v2: rediseño a paneles persistentes (estilo lazygit)
 
-Se decidió acotar la v1 a lo que ese flujo principal necesita, en vez de exponer los cinco comandos de la CLI dentro de la TUI de una sola vez:
+La v1 usaba pantallas completas que se reemplazaban entre sí (menú → lista → reporte). El usuario pidió un layout de paneles fijos, al estilo lazygit, y proporcionó un boceto: una caja externa "atlas order" con un sidebar de **Acciones** siempre visible a la izquierda, un panel principal grande a la derecha que cambia de contenido, y una barra de **Estado** abajo a la derecha con el resultado de la última operación y su backup/log.
 
-- **Incluido**: menú principal, revisión del plan con colores y barra de resumen, confirmación y/n para mover archivos `Ready`, pantalla de reporte.
-- **No incluido todavía**: mover proyectos completos (MVP6), duplicados (MVP4), undo (MVP3) y config (MVP5) dentro de la TUI. El menú principal solo muestra las opciones que están realmente implementadas — no hay entradas "no implementado" en la interfaz, porque una TUI con atajos que no hacen nada rompe la sensación de herramienta profesional que pide el master prompt. Esos flujos siguen disponibles vía CLI (`atlas-order undo`, `atlas-order duplicates`, etc.) mientras se añaden a la TUI en una iteración futura.
+```
+┌ atlas order ───────────────────────────────────┐
+│┌ Acciones ┐┌ Bienvenida / Plan ────────────────┐│
+││ Plan     ││ (presentación al iniciar, o la    ││
+││ Apply    ││  lista del plan con colores)       ││
+││ Salir    ││                                    ││
+││          │└────────────────────────────────────┘│
+││          │┌ Estado ────────────────────────────┐│
+││          ││ última operación + último backup   ││
+│└──────────┘└─────────────────────────────────────┘│
+└─────────────────────────────────────────────────┘
+```
 
 ## Cómo funciona
 
-### Pantallas (`ui/state.rs::Screen`)
+### Modelo (`ui/state.rs`)
 
-1. **MainMenu** — lista navegable: "Plan", "Apply", "Salir". `↑/↓` o `j/k` mueven la selección, `Enter` confirma, `q`/`Esc` sale.
-2. **Review** — construye el plan (`app::build_configured_plan`, la misma función que usa la CLI: fuentes resueltas + exclusiones aplicadas) y lo muestra en una lista con scroll. Cada línea está coloreada por `ActionStatus` (verde = Ready, rojo = Conflict, magenta = proyecto, amarillo = Review, gris = omitido). Debajo, una barra (`Gauge`) muestra la proporción de archivos `Ready` sobre el total, más el conteo por estado. Si se entró desde "Apply", aparece un pie de confirmación `y/n`; si se entró desde "Plan", la pantalla es de solo lectura.
-3. **Report** — tras confirmar con `y`, se ejecuta `actions::apply_ready_actions` (la misma función que usa `atlas-order apply` en la CLI) y se escribe el log con `actions::write_log`. Se muestra cuántos archivos se movieron, la ruta del log, y cualquier fallo. Cualquier tecla vuelve al menú.
+- **`Focus`** — qué panel recibe las teclas: `Sidebar` (siempre al iniciar) o `MainList` (tras elegir Plan/Apply, mientras se recorre la lista).
+- **`MainContent`** — qué muestra el panel principal: `Welcome` (presentación de qué es Atlas-Order, visible al iniciar y cada vez que se vuelve del panel de lista) o `Plan { actions, list_state, confirm_apply }` (la lista calculada al elegir una acción).
+- **`LastRun`** — resultado de la última vez que se ejecutó `apply` en esta sesión (resumen + ruta del log), para la barra de Estado. Persiste hasta la siguiente ejecución; no se pierde al volver al sidebar.
 
-### Entrypoint y terminal (`ui/mod.rs`)
+### Flujo
 
-`run()` activa el modo raw y la pantalla alterna de la terminal, corre el loop de eventos, y **siempre** restaura la terminal al salir — incluso si `run_app` devuelve un error a mitad de camino. Esto se verificó deliberadamente: al forzar un error de lectura de eventos en un entorno sin TTY interactivo real, la terminal se restauró correctamente (sin dejar la pantalla alterna ni el modo raw activos).
+1. Al iniciar: sidebar con foco, panel principal en `Welcome`, barra de Estado con "Todavía no se ejecutó ningún plan en esta sesión."
+2. `↑/↓`/`j/k` mueven la selección del sidebar; `Enter` sobre "Plan" o "Apply" construye el plan (`app::build_configured_plan`, la misma función que la CLI) y pasa el foco al panel principal, que ahora muestra la lista coloreada por `ActionStatus` con una línea de conteos arriba. "Apply" además añade un pie `y/n`.
+3. Con foco en la lista: `↑/↓`/`j/k` recorren los elementos. `Esc`/`q` devuelve el foco al sidebar y el panel principal vuelve a `Welcome`. Si venía de "Apply" y hay al menos un archivo `Ready`, `y` ejecuta `actions::apply_ready_actions` + `actions::write_log`, actualiza la barra de Estado con el resumen y la ruta del log, y vuelve al sidebar.
+4. La barra de Estado es la única fuente visible de "¿se ejecutó algo y dónde quedó el backup?" — no hay una pantalla de reporte separada como en v1.
+
+### Entrypoint y terminal (`ui/mod.rs`, sin cambios respecto a v1)
+
+`run()` activa el modo raw y la pantalla alterna de la terminal, corre el loop de eventos, y **siempre** restaura la terminal al salir, incluso ante error.
+
+## Alcance (sin cambios respecto a v1)
+
+- **Incluido**: sidebar de acciones, panel principal con presentación/lista coloreada, barra de estado con última operación + backup.
+- **No incluido todavía**: mover proyectos completos (MVP6), duplicados (MVP4), undo (MVP3) y config (MVP5) dentro de la TUI. El sidebar solo lista lo que está realmente implementado.
 
 ## Verificación manual
 
-No hay tests automatizados para el loop de eventos ni el render (por la misma razón que los prompts interactivos de la CLI: dependen de una terminal real). Se verificó manualmente end-to-end dentro de una sesión de `tmux` real (con un `$HOME` temporal, sin tocar carpetas reales de ningún usuario):
+Igual que en v1, no hay tests automatizados para el loop de eventos ni el render (dependen de una terminal real). Se verificó end-to-end en una sesión de `tmux` real, con un `$HOME` temporal, sin tocar carpetas reales de ningún usuario:
 
-1. Menú principal se renderiza con las 3 opciones.
-2. `Enter` sobre "Plan" muestra la lista con 1 archivo `Ready` y la barra de resumen (`Ready: 1 Conflict: 0 ...`).
-3. `q` vuelve al menú; `↓` + `Enter` sobre "Apply" repite el plan y añade el pie `y: mover · n: cancelar`.
-4. `y` ejecuta el movimiento real: la pantalla de Reporte mostró "1 archivos movidos correctamente" y la ruta del log; en el sistema de archivos, el archivo efectivamente apareció en `Downloads/Images/`.
-5. Cualquier tecla desde Reporte vuelve al menú; `q` desde el menú cierra la aplicación y la terminal quedó en estado normal.
+1. Pantalla inicial: caja "atlas order", sidebar "Acciones" con Plan/Apply/Salir, panel "Bienvenida" con el texto de presentación, barra "Estado" con el mensaje inicial — capturada y comparada visualmente contra el boceto proporcionado por el usuario, coincide.
+2. `↓` + `Enter` sobre "Apply": el panel principal cambia a la lista con la línea de conteos (`Ready: 1 Conflict: 0 ...`) y aparece el pie `y: mover · n: cancelar`.
+3. `y`: el panel principal vuelve a "Bienvenida"; la barra de Estado pasa a mostrar `Apply: 1 archivos movidos correctamente.` y `Último backup: .../.atlas-order/logs/<timestamp>.json`. En el sistema de archivos, el archivo apareció realmente en `Downloads/Images/`.
+4. `q` desde el sidebar cierra la aplicación con la terminal restaurada a su estado normal.
 
 ## Módulos involucrados
 
-`ui/mod.rs` (entrypoint, setup/teardown de terminal, loop de eventos), `ui/state.rs` (modelo `App`, transiciones de pantalla, `do_apply`), `ui/view.rs` (render con `ratatui`: `List`, `Gauge`, `Paragraph`, colores por estado). Reutiliza `app::build_configured_plan`, `actions::apply_ready_actions` y `actions::write_log` — la TUI no duplica lógica de negocio, solo la presenta.
-
-Dependencias nuevas: `ratatui` (widgets, layout, estilos) y `crossterm` (terminal raw mode, eventos de teclado).
+`ui/mod.rs` (sin cambios), `ui/state.rs` (modelo `App`/`Focus`/`MainContent`/`LastRun`), `ui/view.rs` (layout de tres paneles con `ratatui`: `Layout` horizontal sidebar+columna derecha, `Layout` vertical contenido+estado dentro de la columna derecha). Sigue reutilizando `app::build_configured_plan`, `actions::apply_ready_actions` y `actions::write_log` sin duplicar lógica.
 
 ## Decisiones de diseño
 
-- **Reutilizar, no duplicar**: la TUI llama a las mismas funciones que ya usa y prueba la CLI (`build_configured_plan`, `apply_ready_actions`, `write_log`). Si mañana cambia la lógica de clasificación o de movimiento, la TUI la hereda automáticamente sin tocar `ui/`.
-- **Menú solo con lo implementado**: en vez de mostrar 6 opciones y que 4 digan "próximamente", el menú de v1 solo lista lo que funciona de verdad. Es una interfaz más corta pero honesta.
-- **Un solo `ListState`, reseteado al volver al menú**: al salir de Review (con Esc/q o tras aplicar), se limpia el estado (`back_to_menu`) para que la próxima vez que se entre al plan se recalcule desde cero, en vez de arrastrar una selección obsoleta sobre datos viejos.
-- **`KeyEventKind::Press` explícito**: algunas terminales (especialmente en Windows, pero también algunas configuraciones en Unix con el protocolo Kitty) emiten eventos de press y release por cada tecla; sin este filtro cada tecla se procesaría dos veces.
+- **Paneles persistentes en vez de pantallas completas**: el sidebar nunca desaparece, coincide con el boceto del usuario y con el modelo mental de lazygit (siempre ves dónde estás y qué más puedes hacer).
+- **La barra de Estado reemplaza a la pantalla de "Reporte" de v1**: es más lazygit-like mostrar el resultado como un dato persistente de la sesión (visible todo el tiempo) que como una pantalla que hay que "cerrar" presionando cualquier tecla.
+- **`return_to_sidebar` resetea `main_content` a `Welcome`**: evita arrastrar una lista obsoleta después de aplicar o cancelar; la próxima vez que se elija Plan/Apply, se recalcula desde cero.
+- **`y` para confirmar Apply se ignora si no hay archivos `Ready`**: evita escribir un log vacío por una pulsación accidental.
 
 ## Próximos pasos naturales para la TUI
 
-- Confirmación por proyecto dentro de la TUI (hoy solo cubre archivos `Ready`; mover proyectos completos con confirmación individual sigue siendo CLI-only).
-- Pantallas para `duplicates`, `undo` y `config`.
-- Colores/tema configurables (esto retomaría el campo `colores` de MVP5, diferido en su momento precisamente porque no había todavía un consumidor real).
+- Confirmación por proyecto dentro de la TUI (hoy solo cubre archivos `Ready`).
+- Pantallas/paneles para `duplicates`, `undo` y `config`, integrados al mismo sidebar.
+- Colores/tema configurables (retomaría el campo `colores` de MVP5, diferido por falta de consumidor).
