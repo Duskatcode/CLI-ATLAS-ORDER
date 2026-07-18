@@ -26,7 +26,7 @@ fn excluded_by_config(config: &AtlasConfig, path: &std::path::Path) -> bool {
 
 /// Construye el plan completo aplicando la configuración del usuario:
 /// fuentes resueltas contra `$HOME` y exclusiones filtradas.
-fn build_configured_plan(config: &AtlasConfig) -> Vec<FileAction> {
+pub fn build_configured_plan(config: &AtlasConfig) -> Vec<FileAction> {
     let sources = resolve_sources(config);
     build_plan(&sources)
         .into_iter()

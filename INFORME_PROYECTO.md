@@ -12,12 +12,15 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 - **MVP4 (Duplicados): completado** — [docs/mvp4-duplicates/](docs/mvp4-duplicates/README.md)
 - **MVP5 (Config): completado, alcance reducido** — [docs/mvp5-config/](docs/mvp5-config/README.md) (sources + exclusions; categorías/colores/idioma diferidos)
 - **MVP6 (Mover proyectos): completado** — [docs/mvp6-move-projects/](docs/mvp6-move-projects/README.md)
-- Pendiente: la TUI (ratatui + crossterm).
+- **TUI: completado v1** — [docs/tui/](docs/tui/README.md) (flujo principal Plan/Apply; duplicados, undo, config y mover proyectos siguen siendo CLI-only dentro de la interfaz)
+
+Con esto, todo el roadmap original del master prompt (MVP1-6 + TUI) tiene una primera versión funcional.
 
 ## Inicio rápido
 
 ```bash
 cargo check && cargo clippy --all-targets && cargo test
+cargo run                  # abre la TUI interactiva
 cargo run -- config        # crea config.toml si falta, muestra fuentes/exclusiones
 cargo run -- plan          # ver el plan de organización, sin mover nada
 cargo run -- apply         # mover archivos Ready + proyectos confirmados uno a uno

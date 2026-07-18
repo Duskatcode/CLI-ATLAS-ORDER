@@ -9,4 +9,5 @@ pub mod projects;
 pub mod report;
 pub mod scanner;
 pub mod types;
+pub mod ui;
 pub mod utils;
