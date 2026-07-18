@@ -13,6 +13,7 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | TUI (ratatui + crossterm) | Completado — todas las acciones a través de un endpoint único | [tui/README.md](tui/README.md) |
 | Normalización mejorada (6 propuestas) | Completado | [normalizacion-mejorada/README.md](normalizacion-mejorada/README.md) |
 | Recursión limitada dentro de subcarpetas | Completado | [recursion-limitada/README.md](recursion-limitada/README.md) |
+| Projects organizado por tecnología | Completado | [projects-por-tecnologia/README.md](projects-por-tecnologia/README.md) |
 
 ## Cómo se organiza esto
 

@@ -517,8 +517,7 @@ impl App {
         };
 
         let project = &projects[*current];
-        if let (Some(parent), Some(name)) = (project.source.parent(), project.source.file_name()) {
-            let destination = parent.join("Projects").join(name);
+        if let Some(destination) = project.destination.clone() {
             if !destination.exists() && move_path(&project.source, &destination).is_ok() {
                 moved_so_far.push(MoveRecord {
                     source: project.source.clone(),

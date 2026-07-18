@@ -172,9 +172,11 @@ pub fn run_apply() {
 }
 
 /// Pregunta, una por una, si mover cada carpeta de proyecto detectada
-/// a `<carpeta_fuente>/Projects/<nombre>`. Nunca mueve nada sin una
-/// confirmación explícita `y` para esa carpeta en concreto; cualquier
-/// otra respuesta (incluida vacía) la deja intacta.
+/// a `<carpeta_fuente>/Projects/<Tecnología>/<nombre>` (el destino ya
+/// lo calculó el planner, con la subcarpeta de tecnología incluida).
+/// Nunca mueve nada sin una confirmación explícita `y` para esa
+/// carpeta en concreto; cualquier otra respuesta (incluida vacía) la
+/// deja intacta.
 fn apply_confirmed_projects(actions: &[FileAction]) -> Vec<MoveRecord> {
     let projects: Vec<&FileAction> = actions
         .iter()
@@ -192,11 +194,9 @@ fn apply_confirmed_projects(actions: &[FileAction]) -> Vec<MoveRecord> {
     let mut moved = Vec::new();
 
     for project in projects {
-        let (Some(parent), Some(name)) = (project.source.parent(), project.source.file_name())
-        else {
+        let Some(destination) = project.destination.clone() else {
             continue;
         };
-        let destination = parent.join("Projects").join(name);
 
         if destination.exists() {
             println!(

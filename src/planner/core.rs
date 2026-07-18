@@ -5,7 +5,7 @@ use crate::classifier::{
     classify_extension, is_backup_name, is_loose_code, is_protected_directory_name, is_sensitive,
     sensitive_keyword_in_name,
 };
-use crate::projects::is_project;
+use crate::projects::{detect_technology, is_project};
 use crate::scanner::{scan_sources, ScanEntry};
 use crate::types::{ActionStatus, Categoria, FileAction};
 
@@ -81,15 +81,6 @@ fn plan_entry(entry: ScanEntry, depth: u32, actions: &mut Vec<FileAction>) {
 }
 
 fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Vec<FileAction>) {
-    // Una carpeta que se llama exactamente igual que una categoría
-    // (Images, Videos, Review, ...) es, casi con certeza, un destino
-    // que el propio Atlas-Order ya creó en una aplicación anterior.
-    // Nunca se reprocesa: si se recursara, cada `plan` volvería a
-    // proponer anidar Images/Images, Videos/Videos, etc.
-    if Categoria::is_own_folder_name(filename) {
-        return;
-    }
-
     if is_backup_name(filename) {
         actions.push(FileAction::new(
             entry.path,
@@ -101,13 +92,68 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
         return;
     }
 
+    // Una carpeta llamada exactamente "Projects" nunca se evalúa a sí
+    // misma como "un proyecto": por definición es un contenedor (la
+    // propia carpeta de destino de Atlas-Order, o una carpeta de
+    // proyectos que el usuario ya tenía antes de usarlo). Tratarla
+    // como proyecto la movería dentro de sí misma. Siempre se entra a
+    // mirar qué hay adentro, para que cada proyecto real que contenga
+    // se organice por tecnología de forma individual.
+    if filename == Categoria::Projects.folder_name() {
+        if depth < MAX_RECURSION_DEPTH {
+            collect_plan(&entry.path, depth + 1, actions);
+        } else {
+            actions.push(FileAction::new(
+                entry.path,
+                None,
+                Categoria::Review,
+                ActionStatus::Review,
+                Some(
+                    "carpeta de proyectos: límite de profundidad alcanzado, requiere revisión manual"
+                        .to_string(),
+                ),
+            ));
+        }
+        return;
+    }
+
     if is_project(&entry.path) {
+        // El destino se calcula igual que para un archivo (dentro de
+        // la fuente local), pero anidando además una subcarpeta por
+        // tecnología: Projects/Rust/, Projects/Node/, etc. Nunca se
+        // mueve sin confirmación individual (ver actions/executor.rs
+        // y ui/state.rs), pero mostrar el destino de una vez evita
+        // recalcularlo en dos lugares distintos.
+        let technology = detect_technology(&entry.path);
+        // Si ya estamos dentro de una carpeta "Projects" (por el caso
+        // de arriba), no se vuelve a anidar otra: el destino queda
+        // Projects/<Tecnología>/<nombre>, no Projects/Projects/....
+        let already_inside_projects = entry
+            .source_root
+            .file_name()
+            .is_some_and(|name| name == Categoria::Projects.folder_name());
+        let destination = if already_inside_projects {
+            entry
+                .source_root
+                .join(technology.folder_name())
+                .join(filename)
+        } else {
+            entry
+                .source_root
+                .join(Categoria::Projects.folder_name())
+                .join(technology.folder_name())
+                .join(filename)
+        };
+
         actions.push(FileAction::new(
             entry.path,
-            None,
+            Some(destination),
             Categoria::Projects,
             ActionStatus::SkippedProject,
-            Some("carpeta detectada como proyecto de código".to_string()),
+            Some(format!(
+                "carpeta detectada como proyecto de código ({})",
+                technology.folder_name()
+            )),
         ));
         return;
     }
@@ -139,6 +185,20 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
                 "revisión recomendada: posible contenido sensible (palabra clave: '{keyword}')"
             )),
         ));
+        return;
+    }
+
+    // Una carpeta que se llama exactamente igual que una categoría
+    // (Images, Videos, Review, ...) y que llegó hasta aquí sin ser
+    // proyecto, backup, protegida ni sensible por nombre, es casi con
+    // certeza un destino que el propio Atlas-Order ya creó en una
+    // aplicación anterior. Se ignora por completo: si se recursara,
+    // cada `plan` volvería a proponer anidar Images/Images, etc.
+    // (Esta comprobación va *después* de is_project a propósito: una
+    // carpeta que el usuario ya tenía llamada "Projects" antes de usar
+    // Atlas-Order, y que contiene proyectos reales, debe protegerse
+    // como proyecto, no desaparecer del plan.)
+    if Categoria::is_own_folder_name(filename) {
         return;
     }
 
@@ -299,6 +359,52 @@ mod tests {
         let plan = build_plan(std::slice::from_ref(&src));
         assert_eq!(plan[0].categoria, Categoria::Projects);
         assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn destino_de_proyecto_incluye_subcarpeta_de_tecnologia() {
+        let src = temp_source("project-tech");
+        let project = src.join("mi-proyecto");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(
+            plan[0].destination,
+            Some(src.join("Projects").join("Rust").join("mi-proyecto"))
+        );
+        assert!(plan[0].reason.as_ref().unwrap().contains("Rust"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_projects_nunca_se_trata_como_un_proyecto_en_si_misma() {
+        let src = temp_source("projects-container");
+        // src/Projects ya existe (destino de una aplicación anterior,
+        // o carpeta que el usuario ya tenía) y contiene un proyecto
+        // real adentro. "Projects" nunca debe aparecer como fuente en
+        // el plan, y mucho menos proponerse un destino dentro de sí
+        // misma.
+        let container = src.join("Projects");
+        let project = container.join("mi-proyecto");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, project);
+        assert_eq!(plan[0].categoria, Categoria::Projects);
+        // Sin "Projects/Projects": el contenedor ya se llama así, no
+        // se vuelve a anidar.
+        assert_eq!(
+            plan[0].destination,
+            Some(container.join("Rust").join("mi-proyecto"))
+        );
 
         fs::remove_dir_all(&src).unwrap();
     }

@@ -574,10 +574,9 @@ fn draw_confirm_project_popup(frame: &mut Frame, projects: &[FileAction], curren
     let Some(project) = projects.get(current) else {
         return;
     };
-    let (Some(parent), Some(name)) = (project.source.parent(), project.source.file_name()) else {
+    let Some(destination) = &project.destination else {
         return;
     };
-    let destination = parent.join("Projects").join(name);
     let area = popup_area(frame.area(), 8);
 
     let lines = vec![
