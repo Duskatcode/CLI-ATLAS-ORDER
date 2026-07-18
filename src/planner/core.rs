@@ -5,7 +5,7 @@ use crate::classifier::{
     classify_extension, is_backup_name, is_loose_code, is_protected_directory_name, is_sensitive,
     sensitive_keyword_in_name,
 };
-use crate::projects::{detect_technology, is_project};
+use crate::projects::{detect_technology, is_project, Technology};
 use crate::scanner::{scan_sources, ScanEntry};
 use crate::types::{ActionStatus, Categoria, FileAction};
 
@@ -36,6 +36,12 @@ fn large_file_warning(size_bytes: u64) -> Option<String> {
 /// sin abrirse, igual que antes de que existiera esta recursión.
 const MAX_RECURSION_DEPTH: u32 = 2;
 
+/// Límite de seguridad para la recursión *dentro* de un contenedor
+/// `Projects/` (que no cuenta contra `MAX_RECURSION_DEPTH`, ver más
+/// abajo): evita una exploración sin fin ante una estructura de
+/// carpetas patológica (p. ej. `Projects/Rust/Rust/Rust/...`).
+const MAX_PROJECTS_CONTAINER_DEPTH: u32 = 20;
+
 /// Escanea las carpetas fuente y construye el plan completo de
 /// reubicación, explorando subcarpetas "normales" hasta
 /// `MAX_RECURSION_DEPTH` niveles. No modifica el sistema de archivos:
@@ -43,18 +49,34 @@ const MAX_RECURSION_DEPTH: u32 = 2;
 pub fn build_plan(sources: &[PathBuf]) -> Vec<FileAction> {
     let mut actions = Vec::new();
     for source in sources {
-        collect_plan(source, 0, &mut actions);
+        collect_plan(source, 0, None, &mut actions);
     }
     actions
 }
 
-fn collect_plan(dir: &Path, depth: u32, actions: &mut Vec<FileAction>) {
+/// `projects_root` es `Some(ruta)` cuando ya entramos a una carpeta
+/// `Projects/` (la ruta de esa carpeta, no la del nivel actual): a
+/// partir de ahí, todo lo que se encuentre se evalúa únicamente como
+/// "¿es un proyecto?" — nunca se clasifica como archivo/foto/vídeo
+/// suelto, y nunca se crean subcarpetas de categoría dentro de
+/// `Projects/`.
+fn collect_plan(
+    dir: &Path,
+    depth: u32,
+    projects_root: Option<&Path>,
+    actions: &mut Vec<FileAction>,
+) {
     for entry in scan_sources(std::slice::from_ref(&dir.to_path_buf())) {
-        plan_entry(entry, depth, actions);
+        plan_entry(entry, depth, projects_root, actions);
     }
 }
 
-fn plan_entry(entry: ScanEntry, depth: u32, actions: &mut Vec<FileAction>) {
+fn plan_entry(
+    entry: ScanEntry,
+    depth: u32,
+    projects_root: Option<&Path>,
+    actions: &mut Vec<FileAction>,
+) {
     let filename = entry
         .path
         .file_name()
@@ -73,14 +95,36 @@ fn plan_entry(entry: ScanEntry, depth: u32, actions: &mut Vec<FileAction>) {
     }
 
     if entry.is_dir {
-        plan_directory(entry, &filename, depth, actions);
+        plan_directory(entry, &filename, depth, projects_root, actions);
+        return;
+    }
+
+    if projects_root.is_some() {
+        // Un archivo suelto directamente dentro de Projects/ (o de
+        // una de sus subcarpetas de tecnología) nunca se clasifica
+        // por extensión: Projects/ solo debería contener carpetas de
+        // tecnología con proyectos adentro, así que esto se reporta
+        // para que el usuario lo revise, sin proponerle un destino.
+        actions.push(FileAction::new(
+            entry.path,
+            None,
+            Categoria::Review,
+            ActionStatus::Review,
+            Some("archivo suelto dentro de Projects/: no es un proyecto".to_string()),
+        ));
         return;
     }
 
     actions.push(plan_file(entry, &filename));
 }
 
-fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Vec<FileAction>) {
+fn plan_directory(
+    entry: ScanEntry,
+    filename: &str,
+    depth: u32,
+    projects_root: Option<&Path>,
+    actions: &mut Vec<FileAction>,
+) {
     if is_backup_name(filename) {
         actions.push(FileAction::new(
             entry.path,
@@ -97,11 +141,11 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
     // propia carpeta de destino de Atlas-Order, o una carpeta de
     // proyectos que el usuario ya tenía antes de usarlo). Tratarla
     // como proyecto la movería dentro de sí misma. Siempre se entra a
-    // mirar qué hay adentro, para que cada proyecto real que contenga
-    // se organice por tecnología de forma individual.
+    // mirar qué hay adentro, activando el modo "dentro de Projects/"
+    // para todo lo que se encuentre de ahí en adelante.
     if filename == Categoria::Projects.folder_name() {
-        if depth < MAX_RECURSION_DEPTH {
-            collect_plan(&entry.path, depth + 1, actions);
+        if depth < MAX_PROJECTS_CONTAINER_DEPTH {
+            collect_plan(&entry.path, depth + 1, Some(&entry.path), actions);
         } else {
             actions.push(FileAction::new(
                 entry.path,
@@ -117,6 +161,11 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
         return;
     }
 
+    if let Some(projects_root) = projects_root {
+        plan_directory_inside_projects(entry, filename, depth, projects_root, actions);
+        return;
+    }
+
     if is_project(&entry.path) {
         // El destino se calcula igual que para un archivo (dentro de
         // la fuente local), pero anidando además una subcarpeta por
@@ -125,25 +174,11 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
         // y ui/state.rs), pero mostrar el destino de una vez evita
         // recalcularlo en dos lugares distintos.
         let technology = detect_technology(&entry.path);
-        // Si ya estamos dentro de una carpeta "Projects" (por el caso
-        // de arriba), no se vuelve a anidar otra: el destino queda
-        // Projects/<Tecnología>/<nombre>, no Projects/Projects/....
-        let already_inside_projects = entry
+        let destination = entry
             .source_root
-            .file_name()
-            .is_some_and(|name| name == Categoria::Projects.folder_name());
-        let destination = if already_inside_projects {
-            entry
-                .source_root
-                .join(technology.folder_name())
-                .join(filename)
-        } else {
-            entry
-                .source_root
-                .join(Categoria::Projects.folder_name())
-                .join(technology.folder_name())
-                .join(filename)
-        };
+            .join(Categoria::Projects.folder_name())
+            .join(technology.folder_name())
+            .join(filename);
 
         actions.push(FileAction::new(
             entry.path,
@@ -203,7 +238,7 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
     }
 
     if depth < MAX_RECURSION_DEPTH {
-        collect_plan(&entry.path, depth + 1, actions);
+        collect_plan(&entry.path, depth + 1, None, actions);
         return;
     }
 
@@ -214,6 +249,74 @@ fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Ve
         ActionStatus::Review,
         Some(
             "carpeta sin marcadores de proyecto: límite de profundidad alcanzado, requiere revisión manual"
+                .to_string(),
+        ),
+    ));
+}
+
+/// Una carpeta encontrada dentro de un contenedor `Projects/` (en
+/// cualquier nivel). Solo hay tres desenlaces posibles: es la
+/// subcarpeta de una tecnología (se entra siempre), es un proyecto
+/// real (se organiza por tecnología dentro de `projects_root`), o no
+/// es ninguna de las dos cosas (se reporta y no se explora más — a
+/// diferencia de una carpeta "normal", aquí nunca se crean
+/// subcarpetas de categoría como Images/Archives/Review).
+fn plan_directory_inside_projects(
+    entry: ScanEntry,
+    filename: &str,
+    depth: u32,
+    projects_root: &Path,
+    actions: &mut Vec<FileAction>,
+) {
+    if Technology::from_folder_name(filename).is_some() {
+        if depth < MAX_PROJECTS_CONTAINER_DEPTH {
+            collect_plan(&entry.path, depth + 1, Some(projects_root), actions);
+        } else {
+            actions.push(FileAction::new(
+                entry.path,
+                None,
+                Categoria::Review,
+                ActionStatus::Review,
+                Some(
+                    "carpeta de tecnología: límite de profundidad alcanzado, requiere revisión manual"
+                        .to_string(),
+                ),
+            ));
+        }
+        return;
+    }
+
+    if is_project(&entry.path) {
+        let technology = detect_technology(&entry.path);
+        let destination = projects_root.join(technology.folder_name()).join(filename);
+
+        // Ya está en la subcarpeta de tecnología que le corresponde:
+        // nada que proponer, no tiene sentido "mover" algo a donde ya
+        // está.
+        if destination == entry.path {
+            return;
+        }
+
+        actions.push(FileAction::new(
+            entry.path,
+            Some(destination),
+            Categoria::Projects,
+            ActionStatus::SkippedProject,
+            Some(format!(
+                "carpeta detectada como proyecto de código ({})",
+                technology.folder_name()
+            )),
+        ));
+        return;
+    }
+
+    actions.push(FileAction::new(
+        entry.path,
+        None,
+        Categoria::Review,
+        ActionStatus::Review,
+        Some(
+            "carpeta dentro de Projects/ que no parece un proyecto de código: requiere revisión manual"
                 .to_string(),
         ),
     ));
@@ -405,6 +508,89 @@ mod tests {
             plan[0].destination,
             Some(container.join("Rust").join("mi-proyecto"))
         );
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn archivo_suelto_dentro_de_projects_no_crea_subcarpeta_de_categoria() {
+        let src = temp_source("projects-stray-file");
+        let container = src.join("Projects");
+        fs::create_dir_all(&container).unwrap();
+        // Un .zip suelto directamente en Projects/: antes de esta
+        // corrección, terminaba proponiendo Projects/Archives/....
+        fs::write(container.join("backup.zip"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, container.join("backup.zip"));
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert!(plan[0].destination.is_none());
+        assert!(plan[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("no es un proyecto"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_no_proyecto_dentro_de_projects_no_se_explora_ni_se_categoriza() {
+        let src = temp_source("projects-stray-dir");
+        let container = src.join("Projects");
+        let stray = container.join("notas-sueltas");
+        fs::create_dir_all(&stray).unwrap();
+        // Si esto se explorara como una carpeta normal, "foto.jpg"
+        // terminaría proponiendo Projects/Images/... (antes de esta
+        // corrección, exactamente ese tipo de anidado ocurría).
+        fs::write(stray.join("foto.jpg"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, stray);
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert!(plan[0].destination.is_none());
+        assert!(plan[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("no parece un proyecto"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_no_proyecto_dentro_de_subcarpeta_de_tecnologia_se_reporta() {
+        let src = temp_source("tech-stray-dir");
+        let tech_dir = src.join("Projects").join("Rust");
+        let stray = tech_dir.join("ejercicio-sin-cargo");
+        fs::create_dir_all(&stray).unwrap();
+        fs::write(stray.join("main.rs"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, stray);
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert!(plan[0].destination.is_none());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn proyecto_ya_en_su_subcarpeta_de_tecnologia_no_genera_ninguna_accion() {
+        let src = temp_source("tech-correct");
+        let project = src.join("Projects").join("Rust").join("mi-app");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        // Ya está donde debería: no tiene sentido proponer "moverlo"
+        // a su propia ubicación actual.
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert!(plan.is_empty());
 
         fs::remove_dir_all(&src).unwrap();
     }

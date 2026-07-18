@@ -40,6 +40,14 @@ La causa raíz de ambos: `Projects` es, por definición, un contenedor — nunca
 
 Verificado contra `~/Documents/Projects` real (con más de 20 proyectos reales: Rust, Node, y varios sin marcador de lenguaje específico): cada uno aparece individualmente con su tecnología detectada y su destino correcto, y el contenedor `Projects` en sí nunca aparece como una acción del plan.
 
+### Un tercer bug: `Projects/` recursaba como una fuente genérica
+
+Tras ejecutar un `apply` real, aparecieron dentro de `Projects/` carpetas `Archives/` y `Review/` — es decir, **subcarpetas de categoría general anidadas dentro de la carpeta de proyectos**. La causa: al entrar a un contenedor `Projects/`, el planner llamaba a la misma función de recursión genérica que usa para cualquier carpeta fuente, así que un `.zip` suelto directamente en `Projects/` se clasificaba como cualquier archivo normal (`Archives`), y una carpeta sin marcadores se recursaba buscando fotos/vídeos sueltos (`Review`).
+
+Se corrigió separando el comportamiento: una vez que se entra a un contenedor `Projects/` (`projects_root: Option<&Path>` viaja por toda la recursión), cualquier cosa que se encuentre solo puede tener tres desenlaces — es una subcarpeta de tecnología (se entra siempre), es un proyecto real (se organiza dentro de `projects_root`, sin volver a anidar `Projects/`), o no es ninguna de las dos (se reporta con `Review` **sin destino y sin explorarse más**). Nunca se vuelve a clasificar nada por extensión ni se crean subcarpetas `Images/Archives/Videos/...` dentro de `Projects/`.
+
+De paso, si un proyecto ya está en la subcarpeta de tecnología que le corresponde, el planner ya no genera ninguna acción para él (antes proponía "moverlo" a su propia ubicación actual, un no-op confuso).
+
 ## Comando
 
 Sin cambios en la interfaz: aplica automáticamente en `atlas-order plan`, `atlas-order apply` y las acciones equivalentes de la TUI.
@@ -53,7 +61,11 @@ Sin cambios en la interfaz: aplica automáticamente en `atlas-order plan`, `atla
 - `projects/technology.rs`: detección por cada tecnología, prioridad entre marcadores mixtos, `Other` cuando no hay marcador específico, `from_folder_name`.
 - `planner/core.rs`:
   - `destino_de_proyecto_incluye_subcarpeta_de_tecnologia` — un proyecto normal (no dentro de una carpeta `Projects` previa) obtiene destino `Projects/Rust/nombre`.
-  - `carpeta_projects_nunca_se_trata_como_un_proyecto_en_si_misma` — el test de regresión de ambos bugs: una carpeta `Projects/` con un proyecto real adentro nunca aparece ella misma en el plan, y el proyecto que contiene obtiene un destino sin `Projects/Projects`.
+  - `carpeta_projects_nunca_se_trata_como_un_proyecto_en_si_misma` — una carpeta `Projects/` con un proyecto real adentro nunca aparece ella misma en el plan, y el proyecto que contiene obtiene un destino sin `Projects/Projects`.
+  - `archivo_suelto_dentro_de_projects_no_crea_subcarpeta_de_categoria` — un `.zip` suelto directamente en `Projects/` se reporta sin destino, nunca como `Archives`.
+  - `carpeta_no_proyecto_dentro_de_projects_no_se_explora_ni_se_categoriza` — una carpeta sin marcadores dentro de `Projects/` se reporta tal cual, sin explorar su contenido en busca de fotos/vídeos.
+  - `carpeta_no_proyecto_dentro_de_subcarpeta_de_tecnologia_se_reporta` — lo mismo, un nivel más adentro (dentro de `Projects/Rust/`).
+  - `proyecto_ya_en_su_subcarpeta_de_tecnologia_no_genera_ninguna_accion` — un proyecto ya bien ubicado no genera ninguna acción (antes proponía un "movimiento" a su propia ubicación).
 
 ## Decisiones de diseño
 
