@@ -1,3 +1,4 @@
+use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::classifier::{
@@ -6,6 +7,24 @@ use crate::classifier::{
 use crate::projects::is_project;
 use crate::scanner::{scan_sources, ScanEntry};
 use crate::types::{ActionStatus, Categoria, FileAction};
+
+/// A partir de este tamaño, un archivo `Ready` lleva una advertencia
+/// en su `reason`: es habitual que archivos así de grandes (ISOs,
+/// imágenes de VM, backups) estén referenciados por ruta absoluta
+/// desde otra herramienta (un hypervisor, un script de respaldo).
+/// Atlas-Order lo mueve igual si el usuario confirma, pero avisa antes.
+const LARGE_FILE_THRESHOLD_BYTES: u64 = 1_000_000_000;
+
+fn large_file_warning(size_bytes: u64) -> Option<String> {
+    if size_bytes < LARGE_FILE_THRESHOLD_BYTES {
+        return None;
+    }
+
+    let gb = size_bytes as f64 / 1_000_000_000.0;
+    Some(format!(
+        "archivo grande ({gb:.1} GB): revisa si está referenciado por ruta exacta en otra herramienta (VM, backup) antes de moverlo"
+    ))
+}
 
 /// Escanea las carpetas fuente y construye el plan completo de
 /// reubicación. No modifica el sistema de archivos: solo lee.
@@ -104,7 +123,9 @@ fn plan_file(entry: ScanEntry, filename: &str) -> FileAction {
     let reason = if categoria == Categoria::Review {
         Some("extensión desconocida: se propone revisión manual".to_string())
     } else {
-        None
+        fs::metadata(&entry.path)
+            .ok()
+            .and_then(|metadata| large_file_warning(metadata.len()))
     };
 
     let destination = destination_for(&entry.source_root, categoria, filename);
@@ -213,6 +234,28 @@ mod tests {
         assert!(plan[0].destination.is_none());
 
         fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn archivo_grande_lleva_advertencia_pero_sigue_ready() {
+        let src = temp_source("large-file");
+        // Archivo disperso: reserva el tamaño sin escribir los bytes,
+        // así el test no tarda ni ocupa disco real.
+        let file = fs::File::create(src.join("iso.dmg")).unwrap();
+        file.set_len(2_000_000_000).unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].status, ActionStatus::Ready);
+        let reason = plan[0].reason.as_ref().expect("debe tener advertencia");
+        assert!(reason.contains("archivo grande"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn advertencia_de_tamano_solo_aparece_sobre_el_umbral() {
+        assert!(large_file_warning(999_999_999).is_none());
+        assert!(large_file_warning(1_000_000_000).is_some());
     }
 
     #[test]
