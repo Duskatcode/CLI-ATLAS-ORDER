@@ -65,10 +65,23 @@ fn audit_container(projects_dir: &Path, issues: &mut Vec<AuditIssue>) {
     }
 }
 
+/// Una carpeta versionada con git pero que en realidad es un vault de
+/// notas (Obsidian y similares dejan una carpeta `.obsidian`), no un
+/// proyecto de código. `is_project` la protege igual (nunca se toca,
+/// nunca se dispersa: eso es correcto y deseable), pero no tiene
+/// sentido pedirle que se organice por tecnología de programación.
+fn is_note_vault(path: &Path) -> bool {
+    path.join(".obsidian").is_dir()
+}
+
 /// Una carpeta directamente dentro de `Projects/` que no es ninguna
 /// subcarpeta de tecnología conocida: o es un proyecto todavía sin
 /// organizar, o no debería estar ahí.
 fn audit_loose_entry(path: PathBuf, issues: &mut Vec<AuditIssue>) {
+    if is_note_vault(&path) {
+        return;
+    }
+
     if is_project(&path) {
         let technology = detect_technology(&path);
         issues.push(AuditIssue {
@@ -114,6 +127,10 @@ fn audit_technology_folder(tech_dir: &Path, expected: Technology, issues: &mut V
                     expected.folder_name()
                 ),
             });
+            continue;
+        }
+
+        if is_note_vault(&path) {
             continue;
         }
 
@@ -163,6 +180,32 @@ mod tests {
         let project = src.join("Projects").join("Rust").join("mi-app");
         fs::create_dir_all(&project).unwrap();
         fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        let issues = audit_projects(std::slice::from_ref(&src));
+        assert!(issues.is_empty());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn vault_de_notas_suelto_no_genera_aviso() {
+        let src = temp_source("vault-loose");
+        let vault = src.join("Projects").join("Mi Vault");
+        fs::create_dir_all(vault.join(".git")).unwrap();
+        fs::create_dir_all(vault.join(".obsidian")).unwrap();
+
+        let issues = audit_projects(std::slice::from_ref(&src));
+        assert!(issues.is_empty());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn vault_de_notas_dentro_de_carpeta_de_tecnologia_no_genera_aviso() {
+        let src = temp_source("vault-in-tech-folder");
+        let vault = src.join("Projects").join("Other").join("Mi Vault");
+        fs::create_dir_all(vault.join(".git")).unwrap();
+        fs::create_dir_all(vault.join(".obsidian")).unwrap();
 
         let issues = audit_projects(std::slice::from_ref(&src));
         assert!(issues.is_empty());
