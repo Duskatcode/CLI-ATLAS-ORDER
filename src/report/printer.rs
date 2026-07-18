@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use crate::planner::detect_similar_directory_names;
 use crate::types::{ActionStatus, FileAction};
 
 fn status_label(status: ActionStatus) -> &'static str {
@@ -53,6 +54,23 @@ pub fn print_plan(actions: &[FileAction]) {
     }
 
     print_summary(actions);
+    print_similar_name_warnings(actions);
+}
+
+fn print_similar_name_warnings(actions: &[FileAction]) {
+    let warnings = detect_similar_directory_names(actions);
+    if warnings.is_empty() {
+        return;
+    }
+
+    println!("\n== Avisos ({}) ==", warnings.len());
+    for warning in &warnings {
+        println!(
+            "  '{}' y '{}' tienen nombres casi idénticos: ¿son la misma carpeta escrita dos veces?",
+            warning.a.display(),
+            warning.b.display()
+        );
+    }
 }
 
 fn print_summary(actions: &[FileAction]) {
