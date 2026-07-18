@@ -292,6 +292,28 @@ pub fn run_undo() {
     }
 }
 
+/// Archivos elegibles para el análisis de duplicados: nunca se lee ni
+/// se hashea el contenido de proyectos, sensibles, protegidos,
+/// backups o symlinks — la misma regla de "nunca tocar" que aplica en
+/// el resto de Atlas-Order. Compartida por la CLI y la TUI para que
+/// ambas apliquen exactamente el mismo criterio.
+pub fn duplicate_candidates(actions: &[FileAction]) -> Vec<PathBuf> {
+    actions
+        .iter()
+        .filter(|action| {
+            !matches!(
+                action.status,
+                ActionStatus::SkippedProject
+                    | ActionStatus::SkippedSensitive
+                    | ActionStatus::SkippedProtected
+                    | ActionStatus::SkippedBackup
+                    | ActionStatus::SkippedUnknown
+            ) && action.source.is_file()
+        })
+        .map(|action| action.source.clone())
+        .collect()
+}
+
 /// Comando `duplicates`: escanea las fuentes, calcula SHA-256 de cada
 /// archivo elegible (nunca de proyectos, sensibles o symlinks) y, por
 /// cada grupo de contenido idéntico, pregunta qué hacer con cada
@@ -301,18 +323,7 @@ pub fn run_duplicates() {
     let config = load_config();
     let actions = build_configured_plan(&config);
 
-    let candidate_files: Vec<PathBuf> = actions
-        .iter()
-        .filter(|action| {
-            !matches!(
-                action.status,
-                ActionStatus::SkippedProject
-                    | ActionStatus::SkippedSensitive
-                    | ActionStatus::SkippedUnknown
-            ) && action.source.is_file()
-        })
-        .map(|action| action.source.clone())
-        .collect();
+    let candidate_files: Vec<PathBuf> = duplicate_candidates(&actions);
 
     let groups = find_duplicate_groups(&candidate_files);
 
