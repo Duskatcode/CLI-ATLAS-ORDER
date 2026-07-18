@@ -36,8 +36,22 @@ const PROJECT_MARKERS: &[&str] = &[
 /// Determina si `path` (una carpeta) parece ser un proyecto de código,
 /// buscando marcadores conocidos hasta `MAX_DEPTH` niveles de profundidad.
 /// No sigue symlinks, para evitar recursión peligrosa o infinita.
+///
+/// También protege carpetas que son, en sí mismas, un almacén crudo de
+/// git (por ejemplo `.git.backup-20260420-200036`, un `.git` renombrado
+/// a mano como respaldo): aunque no se llamen `.git` ni contengan un
+/// marcador con ese nombre, mover o reorganizar sus internos podría
+/// arruinar una recuperación.
 pub fn is_project(path: &Path) -> bool {
-    has_project_marker(path, 0)
+    looks_like_raw_git_store(path) || has_project_marker(path, 0)
+}
+
+/// Un directorio "es" un almacén git crudo si tiene la forma interna
+/// de un `.git`: una carpeta `objects/` y un archivo `index` como
+/// hijos directos. Esto cubre backups manuales donde alguien renombró
+/// `.git` a otra cosa en vez de moverlo.
+fn looks_like_raw_git_store(dir: &Path) -> bool {
+    dir.join("objects").is_dir() && dir.join("index").is_file()
 }
 
 fn has_project_marker(dir: &Path, depth: u32) -> bool {
@@ -115,6 +129,23 @@ mod tests {
     fn carpeta_normal_no_es_proyecto() {
         let dir = temp_dir("plain");
         fs::write(dir.join("foto.png"), "").unwrap();
+        assert!(!is_project(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detecta_almacen_git_crudo_sin_nombre_git() {
+        let dir = temp_dir("git-backup");
+        fs::create_dir_all(dir.join("objects")).unwrap();
+        fs::write(dir.join("index"), "").unwrap();
+        assert!(is_project(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn carpeta_con_solo_objects_no_basta() {
+        let dir = temp_dir("objects-only");
+        fs::create_dir_all(dir.join("objects")).unwrap();
         assert!(!is_project(&dir));
         fs::remove_dir_all(&dir).unwrap();
     }
