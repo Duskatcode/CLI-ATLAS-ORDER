@@ -10,8 +10,9 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | MVP4 — Duplicados (SHA-256) | Completado | [mvp4-duplicates/README.md](mvp4-duplicates/README.md) |
 | MVP5 — Configuración TOML | Completado (alcance reducido, ver detalle) | [mvp5-config/README.md](mvp5-config/README.md) |
 | MVP6 — Mover proyectos completos | Completado | [mvp6-move-projects/README.md](mvp6-move-projects/README.md) |
-| TUI (ratatui + crossterm) | Completado v1 (flujo principal; duplicados/undo/config/proyectos pendientes en la TUI) | [tui/README.md](tui/README.md) |
+| TUI (ratatui + crossterm) | Completado — todas las acciones a través de un endpoint único | [tui/README.md](tui/README.md) |
 | Normalización mejorada (6 propuestas) | Completado | [normalizacion-mejorada/README.md](normalizacion-mejorada/README.md) |
+| Recursión limitada dentro de subcarpetas | Completado | [recursion-limitada/README.md](recursion-limitada/README.md) |
 
 ## Cómo se organiza esto
 

@@ -16,6 +16,22 @@ pub enum Categoria {
     Review,
 }
 
+/// Todas las categorías, para poder recorrerlas (p. ej. reconocer una
+/// carpeta de destino propia de Atlas-Order por su nombre).
+pub const ALL_CATEGORIAS: [Categoria; 11] = [
+    Categoria::Images,
+    Categoria::Videos,
+    Categoria::Documents,
+    Categoria::Audio,
+    Categoria::Archives,
+    Categoria::Installers,
+    Categoria::Projects,
+    Categoria::Sensitive,
+    Categoria::Protected,
+    Categoria::Backups,
+    Categoria::Review,
+];
+
 impl Categoria {
     /// Nombre de la subcarpeta destino dentro de cada carpeta fuente.
     pub fn folder_name(self) -> &'static str {
@@ -32,6 +48,14 @@ impl Categoria {
             Categoria::Backups => "Backups",
             Categoria::Review => "Review",
         }
+    }
+
+    /// `true` si `name` coincide exactamente con el nombre de carpeta
+    /// destino de alguna categoría (p. ej. "Images", "Review"). Sirve
+    /// para reconocer las carpetas que el propio Atlas-Order crea, y
+    /// nunca volver a reprocesarlas.
+    pub fn is_own_folder_name(name: &str) -> bool {
+        ALL_CATEGORIAS.iter().any(|c| c.folder_name() == name)
     }
 }
 

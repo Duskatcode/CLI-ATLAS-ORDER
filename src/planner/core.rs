@@ -27,13 +27,34 @@ fn large_file_warning(size_bytes: u64) -> Option<String> {
     ))
 }
 
+/// Cuántos niveles de subcarpetas "normales" (sin marcador de
+/// proyecto, protegida, backup o palabra clave sensible) se abren
+/// automáticamente para clasificar lo que hay adentro. Una carpeta
+/// fuente (`~/Downloads`, etc.) siempre se escanea; a partir de ahí,
+/// hasta esta cantidad de niveles adicionales se exploran solos.
+/// Más allá del límite, la subcarpeta se reporta entera en `Review`
+/// sin abrirse, igual que antes de que existiera esta recursión.
+const MAX_RECURSION_DEPTH: u32 = 2;
+
 /// Escanea las carpetas fuente y construye el plan completo de
-/// reubicación. No modifica el sistema de archivos: solo lee.
+/// reubicación, explorando subcarpetas "normales" hasta
+/// `MAX_RECURSION_DEPTH` niveles. No modifica el sistema de archivos:
+/// solo lee.
 pub fn build_plan(sources: &[PathBuf]) -> Vec<FileAction> {
-    scan_sources(sources).into_iter().map(plan_entry).collect()
+    let mut actions = Vec::new();
+    for source in sources {
+        collect_plan(source, 0, &mut actions);
+    }
+    actions
 }
 
-fn plan_entry(entry: ScanEntry) -> FileAction {
+fn collect_plan(dir: &Path, depth: u32, actions: &mut Vec<FileAction>) {
+    for entry in scan_sources(std::slice::from_ref(&dir.to_path_buf())) {
+        plan_entry(entry, depth, actions);
+    }
+}
+
+fn plan_entry(entry: ScanEntry, depth: u32, actions: &mut Vec<FileAction>) {
     let filename = entry
         .path
         .file_name()
@@ -41,45 +62,58 @@ fn plan_entry(entry: ScanEntry) -> FileAction {
         .unwrap_or_default();
 
     if entry.is_symlink {
-        return FileAction::new(
+        actions.push(FileAction::new(
             entry.path,
             None,
             Categoria::Review,
             ActionStatus::SkippedUnknown,
             Some("symlink: nunca se sigue por seguridad".to_string()),
-        );
+        ));
+        return;
     }
 
     if entry.is_dir {
-        return plan_directory(entry, &filename);
+        plan_directory(entry, &filename, depth, actions);
+        return;
     }
 
-    plan_file(entry, &filename)
+    actions.push(plan_file(entry, &filename));
 }
 
-fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
+fn plan_directory(entry: ScanEntry, filename: &str, depth: u32, actions: &mut Vec<FileAction>) {
+    // Una carpeta que se llama exactamente igual que una categoría
+    // (Images, Videos, Review, ...) es, casi con certeza, un destino
+    // que el propio Atlas-Order ya creó en una aplicación anterior.
+    // Nunca se reprocesa: si se recursara, cada `plan` volvería a
+    // proponer anidar Images/Images, Videos/Videos, etc.
+    if Categoria::is_own_folder_name(filename) {
+        return;
+    }
+
     if is_backup_name(filename) {
-        return FileAction::new(
+        actions.push(FileAction::new(
             entry.path,
             None,
             Categoria::Backups,
             ActionStatus::SkippedBackup,
             Some("carpeta de respaldo: nunca se mueve ni se reorganiza".to_string()),
-        );
+        ));
+        return;
     }
 
     if is_project(&entry.path) {
-        return FileAction::new(
+        actions.push(FileAction::new(
             entry.path,
             None,
             Categoria::Projects,
             ActionStatus::SkippedProject,
             Some("carpeta detectada como proyecto de código".to_string()),
-        );
+        ));
+        return;
     }
 
     if is_protected_directory_name(filename) {
-        return FileAction::new(
+        actions.push(FileAction::new(
             entry.path,
             None,
             Categoria::Protected,
@@ -88,23 +122,41 @@ fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
                 "carpeta con nombre de caché/dato de herramienta externa: posible dependencia por ruta absoluta"
                     .to_string(),
             ),
-        );
+        ));
+        return;
     }
 
-    let reason = match sensitive_keyword_in_name(filename) {
-        Some(keyword) => {
-            format!("revisión recomendada: posible contenido sensible (palabra clave: '{keyword}')")
-        }
-        None => "carpeta sin marcadores de proyecto: requiere revisión manual".to_string(),
-    };
+    // Una carpeta con palabra clave sensible nunca se abre: es
+    // justamente la señal de que su contenido merece que una persona
+    // la mire completa, no que se disperse automáticamente.
+    if let Some(keyword) = sensitive_keyword_in_name(filename) {
+        actions.push(FileAction::new(
+            entry.path,
+            None,
+            Categoria::Review,
+            ActionStatus::Review,
+            Some(format!(
+                "revisión recomendada: posible contenido sensible (palabra clave: '{keyword}')"
+            )),
+        ));
+        return;
+    }
 
-    FileAction::new(
+    if depth < MAX_RECURSION_DEPTH {
+        collect_plan(&entry.path, depth + 1, actions);
+        return;
+    }
+
+    actions.push(FileAction::new(
         entry.path,
         None,
         Categoria::Review,
         ActionStatus::Review,
-        Some(reason),
-    )
+        Some(
+            "carpeta sin marcadores de proyecto: límite de profundidad alcanzado, requiere revisión manual"
+                .to_string(),
+        ),
+    ));
 }
 
 fn plan_file(entry: ScanEntry, filename: &str) -> FileAction {
@@ -330,6 +382,115 @@ mod tests {
     }
 
     #[test]
+    fn recursa_en_carpetas_planas_hasta_el_limite_de_profundidad() {
+        let src = temp_source("recursion");
+        // src/a/b son carpetas planas (sin marcador de proyecto): se
+        // exploran solas hasta 2 niveles, así que foto.png (a
+        // profundidad 2) debe clasificarse individualmente.
+        let nested = src.join("a").join("b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("foto.png"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, nested.join("foto.png"));
+        assert_eq!(plan[0].categoria, Categoria::Images);
+        assert_eq!(plan[0].status, ActionStatus::Ready);
+        assert_eq!(
+            plan[0].destination,
+            Some(nested.join("Images").join("foto.png"))
+        );
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn deja_de_recursar_al_superar_el_limite_de_profundidad() {
+        let src = temp_source("recursion-limit");
+        // src/a/b/c: "c" está a profundidad 3, más allá del límite
+        // (2), así que se reporta entera en Review sin abrirse.
+        let too_deep = src.join("a").join("b").join("c");
+        fs::create_dir_all(&too_deep).unwrap();
+        fs::write(too_deep.join("foto.png"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, too_deep);
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert_eq!(plan[0].status, ActionStatus::Review);
+        assert!(plan[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("límite de profundidad"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_con_palabra_clave_sensible_nunca_se_explora_adentro() {
+        let src = temp_source("keyword-no-recurse");
+        let sensitive_dir = src.join("Documentos Mdental");
+        fs::create_dir_all(&sensitive_dir).unwrap();
+        fs::write(sensitive_dir.join("foto.png"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        // Solo la carpeta en sí, nunca su contenido.
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, sensitive_dir);
+        assert!(plan[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("posible contenido sensible"));
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn proyecto_anidado_dentro_de_carpeta_plana_protege_la_carpeta_completa() {
+        let src = temp_source("nested-project");
+        // src/a no tiene marcador propio, pero is_project ya recorre
+        // su interior en busca de marcadores (independiente de la
+        // recursión del planner): al encontrar Cargo.toml adentro,
+        // "a" entera se protege como proyecto y nunca se explora ni
+        // se abre a mirar qué hay dentro.
+        let plain = src.join("a");
+        let project = plain.join("mi-proyecto");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].source, plain);
+        assert_eq!(plan[0].categoria, Categoria::Projects);
+        assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_de_categoria_propia_nunca_se_reprocesa() {
+        let src = temp_source("own-category");
+        // Simula el resultado de un `apply` anterior: Images/ ya
+        // existe con un archivo adentro. No debe generar ninguna
+        // acción (ni Review, ni recursar proponiendo Images/Images).
+        let images_dir = src.join("Images");
+        fs::create_dir_all(&images_dir).unwrap();
+        fs::write(images_dir.join("foto.jpg"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+
+        assert!(plan.is_empty());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
     fn conflicto_de_destino_se_detecta() {
         let src = temp_source("conflict");
         fs::write(src.join("foto.png"), "").unwrap();
@@ -340,7 +501,7 @@ mod tests {
         let plan = build_plan(std::slice::from_ref(&src));
         let file_action = plan
             .iter()
-            .find(|action| action.source.file_name().unwrap() == "foto.png")
+            .find(|action| action.source == src.join("foto.png"))
             .unwrap();
         assert_eq!(file_action.status, ActionStatus::Conflict);
 

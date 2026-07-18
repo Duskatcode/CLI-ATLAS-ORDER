@@ -12,10 +12,11 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 - **MVP4 (Duplicados): completado** — [docs/mvp4-duplicates/](docs/mvp4-duplicates/README.md)
 - **MVP5 (Config): completado, alcance reducido** — [docs/mvp5-config/](docs/mvp5-config/README.md) (sources + exclusions; categorías/colores/idioma diferidos)
 - **MVP6 (Mover proyectos): completado** — [docs/mvp6-move-projects/](docs/mvp6-move-projects/README.md)
-- **TUI: completado v1** — [docs/tui/](docs/tui/README.md) (flujo principal Plan/Apply; duplicados, undo, config y mover proyectos siguen siendo CLI-only dentro de la interfaz)
+- **TUI: completado** — [docs/tui/](docs/tui/README.md) (las 6 acciones de Atlas-Order alcanzables desde la interfaz, todas a través de un endpoint único)
 - **Normalización mejorada: completado** — [docs/normalizacion-mejorada/](docs/normalizacion-mejorada/README.md) (categorías `Protected` y `Backups`, detección de almacenes git crudos, avisos de nombres casi-duplicados, advertencia de archivos grandes, motivos específicos para carpetas con nombre sensible)
+- **Recursión limitada: completado** — [docs/recursion-limitada/](docs/recursion-limitada/README.md) (explora subcarpetas planas hasta 2 niveles; nunca abre proyectos, backups, protegidas, sensibles-por-nombre ni sus propias carpetas de categoría)
 
-Con esto, todo el roadmap original del master prompt (MVP1-6 + TUI) tiene una primera versión funcional, más seis mejoras de clasificación surgidas de analizar las carpetas reales del usuario.
+Con esto, todo el roadmap original del master prompt (MVP1-6 + TUI) tiene una versión funcional completa, más las mejoras de clasificación y de profundidad de escaneo surgidas de analizar las carpetas reales del usuario.
 
 ## Inicio rápido
 
