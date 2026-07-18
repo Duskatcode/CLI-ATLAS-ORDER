@@ -23,6 +23,7 @@ fn status_color(status: ActionStatus) -> Color {
         ActionStatus::SkippedProject => Color::Magenta,
         ActionStatus::SkippedSensitive => Color::LightRed,
         ActionStatus::SkippedProtected => Color::Blue,
+        ActionStatus::SkippedBackup => Color::Cyan,
         ActionStatus::SkippedUnknown => Color::DarkGray,
         ActionStatus::Review => Color::Yellow,
     }
@@ -35,6 +36,7 @@ fn status_label(status: ActionStatus) -> &'static str {
         ActionStatus::SkippedProject => "Project",
         ActionStatus::SkippedSensitive => "Sensitive",
         ActionStatus::SkippedProtected => "Protected",
+        ActionStatus::SkippedBackup => "Backup",
         ActionStatus::SkippedUnknown => "Unknown",
         ActionStatus::Review => "Review",
     }

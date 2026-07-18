@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::classifier::{
-    classify_extension, is_loose_code, is_protected_directory_name, is_sensitive,
+    classify_extension, is_backup_name, is_loose_code, is_protected_directory_name, is_sensitive,
     sensitive_keyword_in_name,
 };
 use crate::projects::is_project;
@@ -58,6 +58,16 @@ fn plan_entry(entry: ScanEntry) -> FileAction {
 }
 
 fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
+    if is_backup_name(filename) {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Backups,
+            ActionStatus::SkippedBackup,
+            Some("carpeta de respaldo: nunca se mueve ni se reorganiza".to_string()),
+        );
+    }
+
     if is_project(&entry.path) {
         return FileAction::new(
             entry.path,
@@ -98,6 +108,16 @@ fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
 }
 
 fn plan_file(entry: ScanEntry, filename: &str) -> FileAction {
+    if is_backup_name(filename) {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Backups,
+            ActionStatus::SkippedBackup,
+            Some("archivo de respaldo: nunca se mueve ni se reorganiza".to_string()),
+        );
+    }
+
     if is_sensitive(filename) {
         return FileAction::new(
             entry.path,
@@ -227,6 +247,35 @@ mod tests {
         let plan = build_plan(std::slice::from_ref(&src));
         assert_eq!(plan[0].categoria, Categoria::Projects);
         assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_de_backup_se_omite_aunque_parezca_proyecto() {
+        let src = temp_source("backup-dir");
+        let backup = src.join("backup-day-zero-2026-06-11");
+        fs::create_dir_all(&backup).unwrap();
+        // Aunque además tuviera marcadores de proyecto adentro, la
+        // categoría de backup debe ganar por ser más específica.
+        fs::write(backup.join("Cargo.toml"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Backups);
+        assert_eq!(plan[0].status, ActionStatus::SkippedBackup);
+        assert!(plan[0].destination.is_none());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn archivo_de_backup_se_omite() {
+        let src = temp_source("backup-file");
+        fs::write(src.join("config_backup.json"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Backups);
+        assert_eq!(plan[0].status, ActionStatus::SkippedBackup);
 
         fs::remove_dir_all(&src).unwrap();
     }

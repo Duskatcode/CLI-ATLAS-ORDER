@@ -12,6 +12,7 @@ pub enum Categoria {
     Projects,
     Sensitive,
     Protected,
+    Backups,
     Review,
 }
 
@@ -28,6 +29,7 @@ impl Categoria {
             Categoria::Projects => "Projects",
             Categoria::Sensitive => "Sensitive",
             Categoria::Protected => "Protected",
+            Categoria::Backups => "Backups",
             Categoria::Review => "Review",
         }
     }
@@ -43,6 +45,7 @@ pub enum ActionStatus {
     SkippedProject,
     SkippedSensitive,
     SkippedProtected,
+    SkippedBackup,
     SkippedUnknown,
     Review,
 }

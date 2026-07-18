@@ -10,6 +10,7 @@ fn status_label(status: ActionStatus) -> &'static str {
         ActionStatus::SkippedProject => "SkippedProject",
         ActionStatus::SkippedSensitive => "SkippedSensitive",
         ActionStatus::SkippedProtected => "SkippedProtected",
+        ActionStatus::SkippedBackup => "SkippedBackup",
         ActionStatus::SkippedUnknown => "SkippedUnknown",
         ActionStatus::Review => "Review",
     }

@@ -98,6 +98,21 @@ pub fn sensitive_keyword_in_name(name: &str) -> Option<&'static str> {
         .copied()
 }
 
+/// Reconoce nombres de respaldo (p. ej. `backup-day-zero-2026-06-11`,
+/// `.git.backup-20260420-200036`, `config_backup`), tanto de archivos
+/// como de carpetas. Un backup nunca debe reorganizarse, renombrarse
+/// ni moverse de forma casual: es, por definición, la copia que
+/// existe para el caso en que algo más ya salió mal.
+pub fn is_backup_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    lower.starts_with("backup-")
+        || lower.starts_with("backup_")
+        || lower.contains("_backup")
+        || lower.contains(".backup-")
+        || lower.contains(".backup.")
+        || lower.ends_with(".backup")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,5 +166,14 @@ mod tests {
             Some("legal")
         );
         assert_eq!(sensitive_keyword_in_name("Fotos de vacaciones"), None);
+    }
+
+    #[test]
+    fn detecta_nombres_de_backup() {
+        assert!(is_backup_name("backup-day-zero-2026-06-11"));
+        assert!(is_backup_name(".git.backup-20260420-200036"));
+        assert!(is_backup_name("config_backup"));
+        assert!(is_backup_name("database.backup"));
+        assert!(!is_backup_name("vacaciones"));
     }
 }
