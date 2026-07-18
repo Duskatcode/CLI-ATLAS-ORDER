@@ -1,12 +1,12 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, List, ListItem, Paragraph, Wrap};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, Paragraph, Wrap};
 use ratatui::Frame;
 
-use crate::types::ActionStatus;
+use crate::types::{ActionStatus, FileAction};
 
-use super::state::{App, Focus, MainContent, SIDEBAR_ACTIONS};
+use super::state::{App, Focus, MainContent, SIDEBAR_ACTIONS, SPINNER_FRAMES};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let outer = title_block("atlas order");
@@ -20,6 +20,15 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
 
     draw_sidebar(frame, app, columns[0]);
     draw_right_column(frame, app, columns[1]);
+
+    if let MainContent::Plan {
+        actions,
+        confirm_apply: true,
+        ..
+    } = &app.main_content
+    {
+        draw_confirm_popup(frame, actions);
+    }
 }
 
 fn status_color(status: ActionStatus) -> Color {
@@ -80,22 +89,21 @@ fn focused_block(title: &str, focused: bool) -> Block<'_> {
 fn draw_sidebar(frame: &mut Frame, app: &App, area: Rect) {
     let items: Vec<ListItem> = SIDEBAR_ACTIONS
         .iter()
-        .enumerate()
-        .map(|(i, label)| {
-            let style = if i == app.sidebar_index {
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(Color::White)
-            };
-            ListItem::new(format!(" {label} ")).style(style)
-        })
+        .map(|label| ListItem::new(format!(" {label}")))
         .collect();
 
-    let list = List::new(items).block(focused_block("Acciones", app.focus == Focus::Sidebar));
-    frame.render_widget(list, area);
+    let list = List::new(items)
+        .block(focused_block("Acciones", app.focus == Focus::Sidebar))
+        .highlight_symbol("❯ ")
+        .highlight_style(
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        );
+
+    let mut list_state = ratatui::widgets::ListState::default();
+    list_state.select(Some(app.sidebar_index));
+    frame.render_stateful_widget(list, area, &mut list_state);
 }
 
 fn draw_right_column(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -108,16 +116,18 @@ fn draw_right_column(frame: &mut Frame, app: &mut App, area: Rect) {
     draw_status_bar(frame, app, rows[1]);
 }
 
-/// Panel principal: presentación al iniciar, y la lista del plan (con
-/// colores por estado) al elegir "Plan" o "Apply" en el sidebar.
+/// Panel principal: presentación al iniciar, spinner mientras se
+/// calcula el plan en segundo plano, o la lista con colores por
+/// estado una vez listo.
 fn draw_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
     match &mut app.main_content {
         MainContent::Welcome => draw_welcome(frame, area),
+        MainContent::Loading { .. } => draw_loading(frame, area, app.spinner_frame),
         MainContent::Plan {
             actions,
             list_state,
-            confirm_apply,
-        } => draw_plan(frame, area, actions, list_state, *confirm_apply),
+            ..
+        } => draw_plan(frame, area, actions, list_state),
     }
 }
 
@@ -151,20 +161,31 @@ fn draw_welcome(frame: &mut Frame, area: Rect) {
     frame.render_widget(paragraph, area);
 }
 
+/// Spinner animado (mismo estilo braille que lazygit) mientras el
+/// plan se calcula en un hilo aparte. El hilo es real: en una carpeta
+/// grande, esto gira de verdad en vez de congelar la pantalla.
+fn draw_loading(frame: &mut Frame, area: Rect, spinner_frame: usize) {
+    let glyph = SPINNER_FRAMES[spinner_frame % SPINNER_FRAMES.len()];
+    let line = Line::from(Span::styled(
+        format!("{glyph} Calculando el plan..."),
+        Style::default()
+            .fg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ));
+
+    let paragraph = Paragraph::new(line).block(focused_block("Plan", true));
+    frame.render_widget(paragraph, area);
+}
+
 fn draw_plan(
     frame: &mut Frame,
     area: Rect,
-    actions: &[crate::types::FileAction],
+    actions: &[FileAction],
     list_state: &mut ratatui::widgets::ListState,
-    confirm_apply: bool,
 ) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(if confirm_apply { 1 } else { 0 }),
-        ])
+        .constraints([Constraint::Length(1), Constraint::Min(0)])
         .split(area);
 
     let summary = Paragraph::new(Line::from(Span::styled(
@@ -188,68 +209,149 @@ fn draw_plan(
             .block(focused_block("Plan", true))
             .wrap(Wrap { trim: true });
         frame.render_widget(empty, rows[1]);
+        return;
+    }
+
+    let items: Vec<ListItem> = actions
+        .iter()
+        .map(|action| {
+            let color = status_color(action.status);
+            let label = status_label(action.status);
+            let destination = action
+                .destination
+                .as_ref()
+                .map(|d| d.display().to_string())
+                .unwrap_or_else(|| "(sin destino)".to_string());
+
+            let line = Line::from(vec![
+                Span::styled(format!("[{label:<9}] "), Style::default().fg(color)),
+                Span::raw(action.source.display().to_string()),
+                Span::styled(" -> ", Style::default().fg(Color::DarkGray)),
+                Span::styled(destination, Style::default().fg(Color::DarkGray)),
+            ]);
+            ListItem::new(line)
+        })
+        .collect();
+
+    let title = format!("Plan ({} elementos)", actions.len());
+    let list = List::new(items)
+        .block(focused_block(&title, true))
+        .highlight_symbol("❯ ")
+        .highlight_style(Style::default().add_modifier(Modifier::BOLD));
+
+    frame.render_stateful_widget(list, rows[1], list_state);
+}
+
+/// Popup centrado, estilo lazygit, para confirmar `apply`. Se dibuja
+/// por encima de todo lo demás en `draw`, con `Clear` debajo para que
+/// no se mezcle con el contenido que tapa.
+fn draw_confirm_popup(frame: &mut Frame, actions: &[FileAction]) {
+    let has_ready = actions
+        .iter()
+        .any(|action| action.status == ActionStatus::Ready);
+    let ready_count = App::count_by_status(actions, ActionStatus::Ready);
+
+    let area = centered_rect(50, 7, frame.area());
+    frame.render_widget(Clear, area);
+
+    let lines = if has_ready {
+        vec![
+            Line::from(format!("¿Mover {ready_count} archivos Ready?")),
+            Line::from(String::new()),
+            Line::from(vec![
+                Span::styled(
+                    " y ",
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Green)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  Sí     "),
+                Span::styled(
+                    " n / Esc ",
+                    Style::default()
+                        .fg(Color::Black)
+                        .bg(Color::Red)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  Cancelar"),
+            ]),
+        ]
     } else {
-        let items: Vec<ListItem> = actions
-            .iter()
-            .map(|action| {
-                let color = status_color(action.status);
-                let label = status_label(action.status);
-                let destination = action
-                    .destination
-                    .as_ref()
-                    .map(|d| d.display().to_string())
-                    .unwrap_or_else(|| "(sin destino)".to_string());
-
-                let line = Line::from(vec![
-                    Span::styled(format!("[{label:<9}] "), Style::default().fg(color)),
-                    Span::raw(action.source.display().to_string()),
-                    Span::styled(" -> ", Style::default().fg(Color::DarkGray)),
-                    Span::styled(destination, Style::default().fg(Color::DarkGray)),
-                ]);
-                ListItem::new(line)
-            })
-            .collect();
-
-        let title = format!("Plan ({} elementos)", actions.len());
-        let list = List::new(items)
-            .block(focused_block(&title, true))
-            .highlight_style(
+        vec![
+            Line::from("No hay archivos Ready para mover."),
+            Line::from(String::new()),
+            Line::from(Span::styled(
+                " Esc ",
                 Style::default()
-                    .add_modifier(Modifier::BOLD)
-                    .add_modifier(Modifier::REVERSED),
-            );
+                    .fg(Color::Black)
+                    .bg(Color::DarkGray)
+                    .add_modifier(Modifier::BOLD),
+            )),
+        ]
+    };
 
-        frame.render_stateful_widget(list, rows[1], list_state);
-    }
-
-    if confirm_apply {
-        let has_ready = actions
-            .iter()
-            .any(|action| action.status == ActionStatus::Ready);
-        let hint = if has_ready {
-            "y: mover archivos Ready · n / Esc: cancelar y volver"
-        } else {
-            "No hay archivos Ready para mover · Esc: volver"
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(
-                hint,
-                Style::default().fg(Color::Yellow),
-            ))),
-            rows[2],
+    let popup = Paragraph::new(lines)
+        .alignment(ratatui::layout::Alignment::Center)
+        .block(
+            Block::default()
+                .title(Span::styled(
+                    " Confirmar ",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Yellow)),
         );
-    }
+
+    frame.render_widget(popup, area);
+}
+
+/// Calcula un `Rect` centrado dentro de `area`, del tamaño relativo
+/// pedido en porcentaje. Patrón estándar de popups en ratatui.
+fn centered_rect(percent_x: u16, height: u16, area: Rect) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Min(0),
+            Constraint::Length(height),
+            Constraint::Min(0),
+        ])
+        .split(area);
+
+    let horizontal = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1]);
+
+    horizontal[1]
 }
 
 /// Barra inferior derecha: si la última operación se ejecutó y dónde
-/// quedó su log/backup, para poder revisarlo o deshacerlo con
-/// `atlas-order undo` desde la CLI.
+/// quedó su log/backup. Justo después de terminar, se resalta
+/// ("flash") un instante antes de asentarse en su color normal —
+/// la misma sensación de "esto acaba de pasar" que da lazygit al
+/// terminar un comando.
 fn draw_status_bar(frame: &mut Frame, app: &App, area: Rect) {
     let lines = match &app.last_run {
         Some(last_run) => {
+            let summary_style = if last_run.is_flashing() {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Green)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::Green)
+            };
+
             let mut lines = vec![Line::from(Span::styled(
                 last_run.summary.clone(),
-                Style::default().fg(Color::Green),
+                summary_style,
             ))];
             let log_line = match &last_run.log_path {
                 Some(path) => format!("Último backup: {}", path.display()),

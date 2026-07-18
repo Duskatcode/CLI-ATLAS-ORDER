@@ -1,4 +1,7 @@
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+use std::time::{Duration, Instant};
 
 use crossterm::event::KeyCode;
 use ratatui::widgets::ListState;
@@ -10,6 +13,15 @@ use crate::types::{ActionStatus, FileAction};
 
 pub const SIDEBAR_ACTIONS: [&str; 3] = ["Plan", "Apply", "Salir"];
 
+/// Fotogramas del spinner, estilo braille (el mismo tipo de animación
+/// que usa lazygit mientras espera un comando de git en segundo plano).
+pub const SPINNER_FRAMES: [char; 10] = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+/// Cuánto dura el resaltado ("flash") de la barra de Estado justo
+/// después de que termina una operación, antes de volver a su color
+/// normal.
+const STATUS_FLASH_DURATION: Duration = Duration::from_millis(1200);
+
 /// Qué panel recibe las teclas de flecha/j-k en este momento. El
 /// sidebar de acciones siempre está visible; el foco se mueve al
 /// panel principal solo cuando hay una lista que recorrer.
@@ -19,18 +31,25 @@ pub enum Focus {
     MainList,
 }
 
-/// Contenido del panel principal (derecha). Al iniciar la app, o
-/// tras volver del panel de lista, se muestra `Welcome`: una
-/// presentación de qué es Atlas-Order. Al elegir "Plan" o "Apply" en
-/// el sidebar, pasa a `Plan` con la lista de acciones calculada.
+/// Contenido del panel principal (derecha).
 pub enum MainContent {
+    /// Presentación de qué es Atlas-Order: al iniciar, o al volver
+    /// del panel de lista.
     Welcome,
+    /// El plan se está calculando en un hilo aparte; `receiver`
+    /// entrega el resultado cuando esté listo, sin bloquear la
+    /// interfaz mientras tanto (así el spinner puede animarse).
+    Loading {
+        confirm_apply: bool,
+        receiver: Receiver<Vec<FileAction>>,
+    },
+    /// El plan ya se calculó y se muestra en una lista con scroll.
     Plan {
         actions: Vec<FileAction>,
         list_state: ListState,
         /// Si es `true`, estamos aquí porque el usuario eligió
-        /// "Apply": la lista pide confirmación y/n antes de mover
-        /// nada. Si es `false`, es solo lectura (vino de "Plan").
+        /// "Apply": aparece un popup de confirmación y/n antes de
+        /// mover nada. Si es `false`, es solo lectura (vino de "Plan").
         confirm_apply: bool,
     },
 }
@@ -40,6 +59,15 @@ pub enum MainContent {
 pub struct LastRun {
     pub summary: String,
     pub log_path: Option<PathBuf>,
+    /// Cuándo terminó, para poder mostrar el "flash" solo un
+    /// instante y luego asentarse en el color normal.
+    pub finished_at: Instant,
+}
+
+impl LastRun {
+    pub fn is_flashing(&self) -> bool {
+        self.finished_at.elapsed() < STATUS_FLASH_DURATION
+    }
 }
 
 pub struct App {
@@ -48,6 +76,10 @@ pub struct App {
     pub sidebar_index: usize,
     pub main_content: MainContent,
     pub last_run: Option<LastRun>,
+    /// Fotograma actual del spinner (avanza en cada tick, ver
+    /// `on_tick`). Independiente de si algo se está cargando: solo se
+    /// usa mientras `main_content` es `Loading`.
+    pub spinner_frame: usize,
 }
 
 impl App {
@@ -58,13 +90,55 @@ impl App {
             sidebar_index: 0,
             main_content: MainContent::Welcome,
             last_run: None,
+            spinner_frame: 0,
+        }
+    }
+
+    /// Se llama en cada tick del loop de eventos (ver `ui::mod`),
+    /// llegue o no una tecla. Avanza el spinner y revisa si el plan
+    /// que se estaba calculando en segundo plano ya terminó.
+    pub fn on_tick(&mut self) {
+        self.spinner_frame = (self.spinner_frame + 1) % SPINNER_FRAMES.len();
+
+        if let MainContent::Loading {
+            confirm_apply,
+            receiver,
+        } = &self.main_content
+        {
+            if let Ok(actions) = receiver.try_recv() {
+                let confirm_apply = *confirm_apply;
+                let mut list_state = ListState::default();
+                list_state.select(if actions.is_empty() { None } else { Some(0) });
+                self.main_content = MainContent::Plan {
+                    actions,
+                    list_state,
+                    confirm_apply,
+                };
+                self.focus = Focus::MainList;
+            }
         }
     }
 
     pub fn on_key(&mut self, key: KeyCode) {
+        if matches!(self.main_content, MainContent::Loading { .. }) {
+            self.on_key_loading(key);
+            return;
+        }
+
         match self.focus {
             Focus::Sidebar => self.on_key_sidebar(key),
             Focus::MainList => self.on_key_main_list(key),
+        }
+    }
+
+    fn on_key_loading(&mut self, key: KeyCode) {
+        // El hilo de fondo sigue corriendo hasta terminar igual (no
+        // hay forma segura de cancelarlo a mitad de un fs::read_dir),
+        // pero la interfaz deja de esperar su resultado: al llegar,
+        // `on_tick` lo recibirá y simplemente no hará nada porque
+        // `main_content` ya cambió.
+        if matches!(key, KeyCode::Esc | KeyCode::Char('q')) {
+            self.return_to_sidebar();
         }
     }
 
@@ -86,22 +160,26 @@ impl App {
         }
     }
 
-    /// Genera el plan (misma función que usa la CLI: fuentes
-    /// resueltas + exclusiones aplicadas) y lo muestra en el panel
-    /// principal. No modifica el sistema de archivos.
+    /// Lanza el cálculo del plan en un hilo aparte (misma función que
+    /// usa la CLI: fuentes resueltas + exclusiones aplicadas) y pone
+    /// el panel principal en `Loading` mientras tanto. No modifica el
+    /// sistema de archivos.
     fn load_plan(&mut self, confirm_apply: bool) {
-        let config = load_config();
-        let actions = build_configured_plan(&config);
+        let (sender, receiver) = mpsc::channel();
 
-        let mut list_state = ListState::default();
-        list_state.select(if actions.is_empty() { None } else { Some(0) });
+        thread::spawn(move || {
+            let config = load_config();
+            let actions = build_configured_plan(&config);
+            // Si la interfaz ya no está esperando (el usuario canceló
+            // con Esc), el receiver se soltó y este send simplemente
+            // falla sin que nadie lo note: no hay nada que limpiar.
+            let _ = sender.send(actions);
+        });
 
-        self.main_content = MainContent::Plan {
-            actions,
-            list_state,
+        self.main_content = MainContent::Loading {
             confirm_apply,
+            receiver,
         };
-        self.focus = Focus::MainList;
     }
 
     fn on_key_main_list(&mut self, key: KeyCode) {
@@ -181,7 +259,11 @@ impl App {
             )
         };
 
-        self.last_run = Some(LastRun { summary, log_path });
+        self.last_run = Some(LastRun {
+            summary,
+            log_path,
+            finished_at: Instant::now(),
+        });
         self.return_to_sidebar();
     }
 
