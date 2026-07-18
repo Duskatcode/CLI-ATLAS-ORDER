@@ -9,7 +9,7 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | MVP3 — Undo | Completado | [mvp3-undo/README.md](mvp3-undo/README.md) |
 | MVP4 — Duplicados (SHA-256) | Completado | [mvp4-duplicates/README.md](mvp4-duplicates/README.md) |
 | MVP5 — Configuración TOML | Completado (alcance reducido, ver detalle) | [mvp5-config/README.md](mvp5-config/README.md) |
-| MVP6 — Mover proyectos completos | Pendiente | — |
+| MVP6 — Mover proyectos completos | Completado | [mvp6-move-projects/README.md](mvp6-move-projects/README.md) |
 | TUI (ratatui + crossterm) | Pendiente | — |
 
 ## Cómo se organiza esto

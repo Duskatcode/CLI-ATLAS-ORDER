@@ -11,7 +11,8 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 - **MVP3 (Undo): completado** — [docs/mvp3-undo/](docs/mvp3-undo/README.md)
 - **MVP4 (Duplicados): completado** — [docs/mvp4-duplicates/](docs/mvp4-duplicates/README.md)
 - **MVP5 (Config): completado, alcance reducido** — [docs/mvp5-config/](docs/mvp5-config/README.md) (sources + exclusions; categorías/colores/idioma diferidos)
-- MVP6 (Mover proyectos) y la TUI: pendientes.
+- **MVP6 (Mover proyectos): completado** — [docs/mvp6-move-projects/](docs/mvp6-move-projects/README.md)
+- Pendiente: la TUI (ratatui + crossterm).
 
 ## Inicio rápido
 
@@ -19,7 +20,7 @@ La documentación completa, paso a paso, está en [docs/README.md](docs/README.m
 cargo check && cargo clippy --all-targets && cargo test
 cargo run -- config        # crea config.toml si falta, muestra fuentes/exclusiones
 cargo run -- plan          # ver el plan de organización, sin mover nada
-cargo run -- apply         # mover archivos Ready, con confirmación interactiva
+cargo run -- apply         # mover archivos Ready + proyectos confirmados uno a uno
 cargo run -- undo          # revertir la última aplicación
 cargo run -- duplicates    # detectar y resolver duplicados por SHA-256
 ```

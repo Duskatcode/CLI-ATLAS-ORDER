@@ -36,7 +36,7 @@ pub fn apply_ready_actions(actions: &[FileAction]) -> ExecutionResult {
             continue;
         };
 
-        match move_file(&action.source, destination) {
+        match move_path(&action.source, destination) {
             Ok(()) => result.moved.push(MoveRecord {
                 source: action.source.clone(),
                 destination: destination.clone(),
@@ -48,7 +48,13 @@ pub fn apply_ready_actions(actions: &[FileAction]) -> ExecutionResult {
     result
 }
 
-fn move_file(source: &Path, destination: &Path) -> io::Result<()> {
+/// Mueve un archivo o una carpeta completa de `source` a
+/// `destination`, creando la carpeta padre del destino si hace falta.
+/// La usan tanto `apply_ready_actions` (archivos `Ready`) como MVP6
+/// (mover una carpeta de proyecto completa, siempre con confirmación
+/// explícita de quien la invoca: esta función no confirma nada, solo
+/// mueve).
+pub fn move_path(source: &Path, destination: &Path) -> io::Result<()> {
     if let Some(parent) = destination.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -114,6 +120,25 @@ mod tests {
 
         assert!(result.moved.is_empty());
         assert!(file.exists());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn move_path_mueve_una_carpeta_completa_con_su_contenido() {
+        let src = temp_dir("project-dir");
+        let project = src.join("mi-proyecto");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+        fs::write(project.join("main.rs"), "").unwrap();
+
+        let destination = src.join("Projects").join("mi-proyecto");
+
+        move_path(&project, &destination).unwrap();
+
+        assert!(!project.exists());
+        assert!(destination.join("Cargo.toml").exists());
+        assert!(destination.join("main.rs").exists());
 
         fs::remove_dir_all(&src).unwrap();
     }

@@ -17,8 +17,9 @@ pub enum Command {
     Scan,
     /// Escanea, clasifica y muestra el plan completo de organización.
     Plan,
-    /// Aplica el plan: mueve únicamente las acciones en estado Ready,
-    /// previa confirmación interactiva.
+    /// Aplica el plan: mueve las acciones en estado Ready (confirmación
+    /// por lotes) y, por separado, ofrece mover cada carpeta de
+    /// proyecto detectada, con confirmación individual por carpeta.
     Apply,
     /// Deshace la última aplicación, restaurando cada archivo a su
     /// ubicación original, previa confirmación interactiva.

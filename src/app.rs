@@ -3,7 +3,8 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use crate::actions::{
-    apply_ready_actions, find_latest_log, mark_as_undone, read_log, undo_moves, write_log,
+    apply_ready_actions, find_latest_log, mark_as_undone, move_path, read_log, undo_moves,
+    write_log, MoveRecord,
 };
 use crate::config::{
     config_path, is_excluded, load_config, resolve_sources, write_default_config_if_missing,
@@ -102,50 +103,134 @@ pub fn run_config() {
     }
 }
 
-/// Comando `apply`: construye el plan, muestra un resumen y pide
-/// confirmación explícita antes de mover un solo archivo. Solo se
-/// mueven las acciones en estado `Ready`; todo lo demás
-/// (`Conflict`, `SkippedProject`, `SkippedSensitive`,
-/// `SkippedUnknown`, `Review`) se queda exactamente donde está.
+/// Comando `apply`: construye el plan y ejecuta dos pasos separados,
+/// cada uno con su propia confirmación.
+///
+/// 1. Archivos `Ready`: una única confirmación por lotes, como en
+///    MVP2. Solo se mueven acciones `Ready`; `Conflict`,
+///    `SkippedSensitive`, `SkippedUnknown` y `Review` nunca se tocan.
+/// 2. Carpetas de proyecto (`SkippedProject`, MVP6): **nunca** se
+///    mueven junto con el lote de archivos. Cada una requiere su
+///    propia confirmación individual, una por una.
+///
+/// Todos los movimientos exitosos (de archivos y de proyectos) se
+/// registran juntos en un único log, para que `undo` pueda revertir
+/// toda la ejecución de una vez.
 pub fn run_apply() {
     let config = load_config();
     let actions = build_configured_plan(&config);
 
     let ready_count = count_status(&actions, ActionStatus::Ready);
     let conflict_count = count_status(&actions, ActionStatus::Conflict);
-    let skipped_project_count = count_status(&actions, ActionStatus::SkippedProject);
+    let project_count = count_status(&actions, ActionStatus::SkippedProject);
 
-    if ready_count == 0 {
+    if ready_count == 0 && project_count == 0 {
         println!("No hay acciones listas para aplicar. Nada que mover.");
         return;
     }
 
-    println!("{ready_count} archivos serán movidos.");
-    println!("{conflict_count} conflictos (no se tocarán).");
-    println!("{skipped_project_count} proyectos omitidos (no se tocarán).");
+    let mut all_moved: Vec<MoveRecord> = Vec::new();
+    let mut all_failed: Vec<(PathBuf, String)> = Vec::new();
 
-    if !confirm("¿Continuar? [y/N] ") {
-        println!("Operación cancelada. No se movió nada.");
-        return;
+    if ready_count > 0 {
+        println!("{ready_count} archivos serán movidos.");
+        println!("{conflict_count} conflictos (no se tocarán).");
+        if project_count > 0 {
+            println!(
+                "{project_count} proyectos detectados (se preguntará por cada uno más abajo)."
+            );
+        }
+
+        if confirm("¿Mover los archivos Ready? [y/N] ") {
+            let result = apply_ready_actions(&actions);
+            all_moved.extend(result.moved);
+            all_failed.extend(result.failed);
+        } else {
+            println!("Movimiento de archivos Ready cancelado.");
+        }
     }
 
-    let result = apply_ready_actions(&actions);
+    if project_count > 0 {
+        all_moved.extend(apply_confirmed_projects(&actions));
+    }
 
-    if !result.moved.is_empty() {
-        match write_log(&result.moved) {
+    if !all_moved.is_empty() {
+        match write_log(&all_moved) {
             Ok(path) => println!("Log de la operación guardado en {}", path.display()),
             Err(err) => eprintln!("Aviso: no se pudo guardar el log de la operación: {err}"),
         }
     }
 
-    println!("{} archivos movidos correctamente.", result.moved.len());
+    println!("{} elementos movidos correctamente.", all_moved.len());
 
-    if !result.failed.is_empty() {
-        println!("{} archivos fallaron al mover:", result.failed.len());
-        for (path, error) in &result.failed {
+    if !all_failed.is_empty() {
+        println!("{} elementos fallaron al mover:", all_failed.len());
+        for (path, error) in &all_failed {
             println!("  {} -> error: {error}", path.display());
         }
     }
+}
+
+/// Pregunta, una por una, si mover cada carpeta de proyecto detectada
+/// a `<carpeta_fuente>/Projects/<nombre>`. Nunca mueve nada sin una
+/// confirmación explícita `y` para esa carpeta en concreto; cualquier
+/// otra respuesta (incluida vacía) la deja intacta.
+fn apply_confirmed_projects(actions: &[FileAction]) -> Vec<MoveRecord> {
+    let projects: Vec<&FileAction> = actions
+        .iter()
+        .filter(|action| action.status == ActionStatus::SkippedProject)
+        .collect();
+
+    if projects.is_empty() {
+        return Vec::new();
+    }
+
+    println!(
+        "\nProyectos detectados: cada uno requiere confirmación individual; nunca se mueven automáticamente."
+    );
+
+    let mut moved = Vec::new();
+
+    for project in projects {
+        let (Some(parent), Some(name)) = (project.source.parent(), project.source.file_name())
+        else {
+            continue;
+        };
+        let destination = parent.join("Projects").join(name);
+
+        if destination.exists() {
+            println!(
+                "  {} -> ya existe algo en {}: se omite.",
+                project.source.display(),
+                destination.display()
+            );
+            continue;
+        }
+
+        let prompt = format!(
+            "  ¿Mover el proyecto completo '{}' a '{}'? [y/N] ",
+            project.source.display(),
+            destination.display()
+        );
+
+        if !confirm(&prompt) {
+            println!("    -> conservado en su lugar");
+            continue;
+        }
+
+        match move_path(&project.source, &destination) {
+            Ok(()) => {
+                println!("    -> movido");
+                moved.push(MoveRecord {
+                    source: project.source.clone(),
+                    destination,
+                });
+            }
+            Err(err) => eprintln!("    -> no se pudo mover: {err}"),
+        }
+    }
+
+    moved
 }
 
 /// Comando `undo`: busca el último log de aplicación no revertido,
