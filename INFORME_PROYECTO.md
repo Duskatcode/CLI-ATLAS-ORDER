@@ -1,0 +1,18 @@
+# Atlas-Order
+
+Organizador de archivos personales para macOS, en Rust. Arquitectura modular (scanner, classifier, projects, planner, report, config, utils), CLI con `clap`.
+
+La documentación completa, paso a paso, está en [docs/README.md](docs/README.md) — cada MVP tiene su propia carpeta con objetivo, funcionamiento, comandos, módulos y tests.
+
+## Estado actual
+
+- **MVP1 (Scan/Plan): completado** — [docs/mvp1-scan-plan/](docs/mvp1-scan-plan/README.md)
+- MVP2 (Apply), MVP3 (Undo), MVP4 (Duplicados), MVP5 (Config), MVP6 (Mover proyectos) y la TUI: pendientes.
+
+## Inicio rápido
+
+```bash
+cargo check && cargo clippy --all-targets && cargo test
+cargo run -- plan     # ver el plan de organización, sin mover nada
+cargo run -- scan     # solo listar lo encontrado
+```

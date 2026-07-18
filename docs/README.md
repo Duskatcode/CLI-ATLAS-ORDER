@@ -1,0 +1,28 @@
+# Documentación de Atlas-Order
+
+Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo funciona, qué módulos toca y qué tests lo cubren.
+
+| Paso | Estado | Documentación |
+|---|---|---|
+| MVP1 — Scan y Plan | Completado | [mvp1-scan-plan/README.md](mvp1-scan-plan/README.md) |
+| MVP2 — Apply | Pendiente | — |
+| MVP3 — Undo | Pendiente | — |
+| MVP4 — Duplicados (SHA-256) | Pendiente | — |
+| MVP5 — Configuración TOML | Pendiente | — |
+| MVP6 — Mover proyectos completos | Pendiente | — |
+| TUI (ratatui + crossterm) | Pendiente | — |
+
+## Cómo se organiza esto
+
+Cuando se implementa un paso nuevo, se crea una carpeta `docs/<paso>/README.md` con: objetivo, cómo funciona, comandos, módulos involucrados, tests y decisiones de diseño relevantes. Este archivo (`docs/README.md`) solo indexa.
+
+## Empezar
+
+```bash
+cargo check
+cargo clippy --all-targets
+cargo test
+cargo run -- plan
+```
+
+Ver [mvp1-scan-plan/README.md](mvp1-scan-plan/README.md) para el detalle de cada comando.

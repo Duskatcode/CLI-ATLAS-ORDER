@@ -1,0 +1,208 @@
+use std::path::{Path, PathBuf};
+
+use crate::classifier::{classify_extension, is_loose_code, is_sensitive};
+use crate::projects::is_project;
+use crate::scanner::{scan_sources, ScanEntry};
+use crate::types::{ActionStatus, Categoria, FileAction};
+
+/// Escanea las carpetas fuente y construye el plan completo de
+/// reubicación. No modifica el sistema de archivos: solo lee.
+pub fn build_plan(sources: &[PathBuf]) -> Vec<FileAction> {
+    scan_sources(sources).into_iter().map(plan_entry).collect()
+}
+
+fn plan_entry(entry: ScanEntry) -> FileAction {
+    let filename = entry
+        .path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_default();
+
+    if entry.is_symlink {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Review,
+            ActionStatus::SkippedUnknown,
+            Some("symlink: nunca se sigue por seguridad".to_string()),
+        );
+    }
+
+    if entry.is_dir {
+        return plan_directory(entry, &filename);
+    }
+
+    plan_file(entry, &filename)
+}
+
+fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
+    if is_project(&entry.path) {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Projects,
+            ActionStatus::SkippedProject,
+            Some("carpeta detectada como proyecto de código".to_string()),
+        );
+    }
+
+    let _ = filename;
+    FileAction::new(
+        entry.path,
+        None,
+        Categoria::Review,
+        ActionStatus::Review,
+        Some("carpeta sin marcadores de proyecto: requiere revisión manual".to_string()),
+    )
+}
+
+fn plan_file(entry: ScanEntry, filename: &str) -> FileAction {
+    if is_sensitive(filename) {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Sensitive,
+            ActionStatus::SkippedSensitive,
+            Some("archivo sensible: nunca se mueve automáticamente".to_string()),
+        );
+    }
+
+    if is_loose_code(filename) {
+        let destination = destination_for(&entry.source_root, Categoria::Review, filename);
+        return finalize_file_action(
+            entry,
+            Categoria::Review,
+            destination,
+            ActionStatus::Review,
+            Some("código suelto: nunca se mueve automáticamente".to_string()),
+        );
+    }
+
+    let extension = Path::new(filename)
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_string());
+
+    let categoria = extension
+        .as_deref()
+        .and_then(classify_extension)
+        .unwrap_or(Categoria::Review);
+
+    let reason = if categoria == Categoria::Review {
+        Some("extensión desconocida: se propone revisión manual".to_string())
+    } else {
+        None
+    };
+
+    let destination = destination_for(&entry.source_root, categoria, filename);
+    finalize_file_action(entry, categoria, destination, ActionStatus::Ready, reason)
+}
+
+fn destination_for(source_root: &Path, categoria: Categoria, filename: &str) -> PathBuf {
+    source_root.join(categoria.folder_name()).join(filename)
+}
+
+fn finalize_file_action(
+    entry: ScanEntry,
+    categoria: Categoria,
+    destination: PathBuf,
+    status: ActionStatus,
+    reason: Option<String>,
+) -> FileAction {
+    if destination.exists() {
+        return FileAction::new(
+            entry.path,
+            Some(destination),
+            categoria,
+            ActionStatus::Conflict,
+            Some("ya existe un archivo con ese nombre en el destino".to_string()),
+        );
+    }
+
+    FileAction::new(entry.path, Some(destination), categoria, status, reason)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn temp_source(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas-order-planner-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn archivo_conocido_queda_ready() {
+        let src = temp_source("ready");
+        fs::write(src.join("foto.png"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan.len(), 1);
+        assert_eq!(plan[0].categoria, Categoria::Images);
+        assert_eq!(plan[0].status, ActionStatus::Ready);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn archivo_sensible_nunca_se_mueve() {
+        let src = temp_source("sensitive");
+        fs::write(src.join("id_rsa"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Sensitive);
+        assert_eq!(plan[0].status, ActionStatus::SkippedSensitive);
+        assert!(plan[0].destination.is_none());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn codigo_suelto_va_a_review_pero_no_ready() {
+        let src = temp_source("loose-code");
+        fs::write(src.join("main.rs"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Review);
+        assert_eq!(plan[0].status, ActionStatus::Review);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_proyecto_se_omite() {
+        let src = temp_source("project-dir");
+        let project = src.join("mi-proyecto");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join("Cargo.toml"), "").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Projects);
+        assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn conflicto_de_destino_se_detecta() {
+        let src = temp_source("conflict");
+        fs::write(src.join("foto.png"), "").unwrap();
+        let dest_dir = src.join("Images");
+        fs::create_dir_all(&dest_dir).unwrap();
+        fs::write(dest_dir.join("foto.png"), "ya existe").unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        let file_action = plan
+            .iter()
+            .find(|action| action.source.file_name().unwrap() == "foto.png")
+            .unwrap();
+        assert_eq!(file_action.status, ActionStatus::Conflict);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+}

@@ -1,0 +1,28 @@
+use clap::{Parser, Subcommand};
+
+#[derive(Parser)]
+#[command(
+    name = "atlas-order",
+    version,
+    about = "Organizador de archivos personales para macOS"
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Option<Command>,
+}
+
+#[derive(Subcommand)]
+pub enum Command {
+    /// Solo escanea las carpetas fuente y lista lo que encuentra.
+    Scan,
+    /// Escanea, clasifica y muestra el plan completo de organización.
+    Plan,
+    /// Aplica el plan (mover archivos). No implementado todavía: MVP2.
+    Apply,
+    /// Deshace la última aplicación. No implementado todavía: MVP3.
+    Undo,
+    /// Busca archivos duplicados por hash. No implementado todavía: MVP4.
+    Duplicates,
+    /// Gestiona la configuración. No implementado todavía: MVP5.
+    Config,
+}
