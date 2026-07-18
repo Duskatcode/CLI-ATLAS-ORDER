@@ -1,6 +1,6 @@
-# TUI — Interfaz interactiva (v4: todas las acciones a través de un único endpoint)
+# TUI — Interfaz interactiva (v5: todas las acciones a través de un único endpoint)
 
-**Estado: completado. Las seis acciones de Atlas-Order (Scan, Plan, Apply, Undo, Duplicates, Config) son alcanzables desde la TUI, cada una pasando por el mismo mecanismo de despacho.**
+**Estado: completado. Las siete acciones de Atlas-Order (Scan, Plan, Apply, Undo, Duplicates, Config, Audit) son alcanzables desde la TUI, cada una pasando por el mismo mecanismo de despacho.**
 
 ## Objetivo
 
@@ -18,7 +18,7 @@ Hasta la versión anterior, la TUI solo cubría Plan y Apply (archivos `Ready`);
 
 Dos funciones, una de salida y una de entrada, son el único camino de cualquier acción:
 
-- **`dispatch(kind: ActionKind)`** — el endpoint de salida. Recibe un `ActionKind` (`Scan`, `Plan`, `Apply`, `Undo`, `Duplicates` o `Config`), lanza un `std::thread::spawn` que ejecuta la lógica correspondiente (siempre reutilizando las mismas funciones que usa la CLI: `app::build_configured_plan`, `app::duplicate_candidates`, `actions::find_latest_log`, `config::write_default_config_if_missing`, etc.) y envía un `ActionOutput` por un `mpsc::channel`. Mientras tanto, `main_content` pasa a `Loading(kind)` con el spinner animado.
+- **`dispatch(kind: ActionKind)`** — el endpoint de salida. Recibe un `ActionKind` (`Scan`, `Plan`, `Apply`, `Undo`, `Duplicates`, `Config` o `Audit`), lanza un `std::thread::spawn` que ejecuta la lógica correspondiente (siempre reutilizando las mismas funciones que usa la CLI: `app::build_configured_plan`, `app::duplicate_candidates`, `actions::find_latest_log`, `config::write_default_config_if_missing`, `audit::audit_projects`, etc.) y envía un `ActionOutput` por un `mpsc::channel`. Mientras tanto, `main_content` pasa a `Loading(kind)` con el spinner animado.
 - **`on_action_output(kind, output)`** — el endpoint de entrada, llamado desde `on_tick` cuando el canal entrega el resultado. Decide qué `MainContent` mostrar según `(kind, output)`. Agregar una acción nueva significa añadir una rama en `dispatch` y una rama aquí — nada más; no hay lógica de negocio duplicada en `ui/view.rs`, que solo dibuja lo que ya calculó el endpoint.
 
 Ninguna tecla del sidebar ejecuta nada directamente: todas pasan por `dispatch`.
@@ -32,6 +32,7 @@ Apply      -> mover archivos Ready + proyectos confirmados uno a uno
 Undo       -> revertir la última aplicación
 Duplicates -> detectar y resolver duplicados por contenido (SHA-256)
 Config     -> crear/ver la configuración efectiva
+Audit      -> revisar si Projects/ está bien organizada por tecnología
 Salir      -> cerrar Atlas-Order
 ```
 
@@ -45,6 +46,7 @@ Salir      -> cerrar Atlas-Order
 - **Undo** — busca el último log no revertido; si no hay ninguno, lo dice y no hace nada. Si hay uno, muestra un popup con cuántos archivos se restaurarán; `y` ejecuta `actions::undo_moves` y marca el log como deshecho si se restauró todo.
 - **Duplicates** — calcula los grupos por SHA-256 (reutilizando `app::duplicate_candidates`, que excluye proyectos/sensibles/protegidos/backups/symlinks) y los aplana a una lista de "duplicados pendientes" (el original de cada grupo nunca aparece en la lista, nunca se toca). Navegación con `↑/↓`; `d` elimina el duplicado seleccionado, `r` lo renombra con sufijo (nunca sobrescribe); cualquier otra tecla lo deja "pendiente" — el mismo default seguro que la CLI.
 - **Config** — crea `~/.atlas-order/config.toml` si falta (nunca sobrescribe uno existente) y muestra fuentes/exclusiones efectivas.
+- **Audit** — revisa `Projects/` de cada fuente y reporta proyectos sin organizar por tecnología, en la tecnología equivocada, o cosas que no deberían estar ahí. Solo lectura: nunca corrige nada, ni con confirmación.
 
 ## Cómo funciona
 

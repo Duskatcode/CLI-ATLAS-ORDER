@@ -4,6 +4,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::Frame;
 
+use crate::audit::AuditIssue;
 use crate::types::{ActionStatus, FileAction};
 
 use super::state::{
@@ -72,6 +73,7 @@ fn loading_label(kind: ActionKind) -> &'static str {
         ActionKind::Undo => "Buscando el último backup...",
         ActionKind::Duplicates => "Calculando hashes SHA-256...",
         ActionKind::Config => "Preparando la configuración...",
+        ActionKind::Audit => "Auditando la organización de Projects...",
     }
 }
 
@@ -160,6 +162,7 @@ fn draw_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
             draw_duplicates(frame, area, items, list_state)
         }
         MainContent::Config(snapshot) => draw_config(frame, area, snapshot),
+        MainContent::Audit(issues) => draw_audit(frame, area, issues),
     }
 }
 
@@ -187,6 +190,7 @@ fn draw_welcome(frame: &mut Frame, area: Rect) {
         Line::from("  Undo       -> revertir la última aplicación"),
         Line::from("  Duplicates -> detectar y resolver duplicados por contenido"),
         Line::from("  Config     -> ver/crear la configuración"),
+        Line::from("  Audit      -> revisar si Projects está bien organizada por tecnología"),
         Line::from("  Salir      -> cerrar Atlas-Order"),
     ];
 
@@ -475,6 +479,38 @@ fn draw_config(frame: &mut Frame, area: Rect, snapshot: &ConfigSnapshot) {
 
     let paragraph = Paragraph::new(lines)
         .block(focused_block("Config", true))
+        .wrap(Wrap { trim: true });
+    frame.render_widget(paragraph, area);
+}
+
+fn draw_audit(frame: &mut Frame, area: Rect, issues: &[AuditIssue]) {
+    if issues.is_empty() {
+        frame.render_widget(
+            Paragraph::new(Line::from(Span::styled(
+                "Projects está bien organizada: no se encontraron problemas.",
+                Style::default().fg(Color::Green),
+            )))
+            .block(focused_block("Audit", true))
+            .wrap(Wrap { trim: true }),
+            area,
+        );
+        return;
+    }
+
+    let mut lines = Vec::with_capacity(issues.len() * 2);
+    for issue in issues {
+        lines.push(Line::from(Span::styled(
+            issue.path.display().to_string(),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )));
+        lines.push(Line::from(format!("  {}", issue.message)));
+    }
+
+    let title = format!("Audit ({} problemas)", issues.len());
+    let paragraph = Paragraph::new(lines)
+        .block(focused_block(&title, true))
         .wrap(Wrap { trim: true });
     frame.render_widget(paragraph, area);
 }

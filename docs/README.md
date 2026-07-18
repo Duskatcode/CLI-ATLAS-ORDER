@@ -14,6 +14,7 @@ Cada paso del roadmap tiene su propia carpeta con el detalle de qué hace, cómo
 | Normalización mejorada (6 propuestas) | Completado | [normalizacion-mejorada/README.md](normalizacion-mejorada/README.md) |
 | Recursión limitada dentro de subcarpetas | Completado | [recursion-limitada/README.md](recursion-limitada/README.md) |
 | Projects organizado por tecnología | Completado | [projects-por-tecnologia/README.md](projects-por-tecnologia/README.md) |
+| Audit — auditoría de Projects/ | Completado | [audit-projects/README.md](audit-projects/README.md) |
 
 ## Cómo se organiza esto
 

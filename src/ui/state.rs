@@ -11,6 +11,7 @@ use crate::actions::{
     write_log, MoveRecord,
 };
 use crate::app::{build_configured_plan, duplicate_candidates};
+use crate::audit::{audit_projects, AuditIssue};
 use crate::config::{config_path, load_config, resolve_sources, write_default_config_if_missing};
 use crate::duplicates::{find_duplicate_groups, rename_with_suffix, DuplicateGroup};
 use crate::scanner::{scan_sources, ScanEntry};
@@ -27,15 +28,17 @@ pub enum ActionKind {
     Undo,
     Duplicates,
     Config,
+    Audit,
 }
 
-pub const SIDEBAR_ACTIONS: [(&str, ActionKind); 6] = [
+pub const SIDEBAR_ACTIONS: [(&str, ActionKind); 7] = [
     ("Scan", ActionKind::Scan),
     ("Plan", ActionKind::Plan),
     ("Apply", ActionKind::Apply),
     ("Undo", ActionKind::Undo),
     ("Duplicates", ActionKind::Duplicates),
     ("Config", ActionKind::Config),
+    ("Audit", ActionKind::Audit),
 ];
 /// Entrada extra del sidebar que no es una acción de negocio.
 pub const QUIT_LABEL: &str = "Salir";
@@ -65,6 +68,7 @@ enum ActionOutput {
     Undo(UndoLoad),
     Duplicates(Vec<DuplicateGroup>),
     Config(ConfigSnapshot),
+    Audit(Vec<AuditIssue>),
 }
 
 enum UndoLoad {
@@ -143,6 +147,10 @@ pub enum MainContent {
     },
     /// Resultado de `Config`: solo lectura.
     Config(ConfigSnapshot),
+    /// Resultado de `Audit`: solo lectura, lista de problemas de
+    /// organización encontrados en `Projects/` (vacía si todo está
+    /// bien).
+    Audit(Vec<AuditIssue>),
 }
 
 /// Resultado de la última operación mutable (Apply/Undo) en esta
@@ -303,6 +311,11 @@ impl App {
                         exclusions: config.exclusions,
                     })
                 }
+                ActionKind::Audit => {
+                    let config = load_config();
+                    let sources = resolve_sources(&config);
+                    ActionOutput::Audit(audit_projects(&sources))
+                }
             };
             // Si la interfaz ya no está esperando (Esc canceló), esto
             // simplemente falla en silencio: no hay nada que limpiar.
@@ -379,6 +392,10 @@ impl App {
                 self.main_content = MainContent::Config(snapshot);
                 self.focus = Focus::MainList;
             }
+            (ActionKind::Audit, ActionOutput::Audit(issues)) => {
+                self.main_content = MainContent::Audit(issues);
+                self.focus = Focus::MainList;
+            }
             _ => unreachable!("dispatch y on_action_output deben mantenerse en sync"),
         }
     }
@@ -393,7 +410,7 @@ impl App {
             MainContent::ConfirmUndo { .. } => self.on_key_confirm_undo(key),
             MainContent::Duplicates { .. } => self.on_key_duplicates(key),
             MainContent::Scan { .. } => self.on_key_scan(key),
-            MainContent::UndoEmpty(_) | MainContent::Config(_) => {
+            MainContent::UndoEmpty(_) | MainContent::Config(_) | MainContent::Audit(_) => {
                 if matches!(key, KeyCode::Esc | KeyCode::Char('q') | KeyCode::Enter) {
                     self.return_to_sidebar();
                 }

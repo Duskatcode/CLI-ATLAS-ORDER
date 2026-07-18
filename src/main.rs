@@ -13,6 +13,7 @@ fn main() {
         Some(Command::Undo) => app::run_undo(),
         Some(Command::Duplicates) => app::run_duplicates(),
         Some(Command::Config) => app::run_config(),
+        Some(Command::Audit) => app::run_audit(),
         None => {
             if let Err(err) = atlas_order::ui::run() {
                 eprintln!("Error en la interfaz: {err}");

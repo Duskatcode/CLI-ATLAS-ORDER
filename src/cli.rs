@@ -31,4 +31,7 @@ pub enum Command {
     /// Crea ~/.atlas-order/config.toml si no existe, y muestra las
     /// fuentes y exclusiones efectivas.
     Config,
+    /// Revisa Projects/ y reporta qué no está organizado por
+    /// tecnología. Solo informa: nunca mueve ni corrige nada.
+    Audit,
 }

@@ -1,5 +1,6 @@
 pub mod actions;
 pub mod app;
+pub mod audit;
 pub mod classifier;
 pub mod cli;
 pub mod config;

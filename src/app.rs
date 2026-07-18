@@ -6,6 +6,7 @@ use crate::actions::{
     apply_ready_actions, find_latest_log, mark_as_undone, move_path, read_log, undo_moves,
     write_log, MoveRecord,
 };
+use crate::audit::audit_projects;
 use crate::config::{
     config_path, is_excluded, load_config, resolve_sources, write_default_config_if_missing,
     AtlasConfig,
@@ -100,6 +101,31 @@ pub fn run_config() {
         for pattern in &config.exclusions {
             println!("  {pattern}");
         }
+    }
+}
+
+/// Comando `audit`: revisa la carpeta `Projects/` de cada fuente y
+/// reporta qué no está bien organizado por tecnología. Solo lee:
+/// nunca mueve ni corrige nada, ni siquiera con confirmación — es
+/// puramente informativo, para que el usuario decida qué hacer con
+/// cada aviso (a mano, o dejando que `apply` lo reorganice la
+/// próxima vez que lo detecte).
+pub fn run_audit() {
+    let config = load_config();
+    let sources = resolve_sources(&config);
+    let issues = audit_projects(&sources);
+
+    if issues.is_empty() {
+        println!("La carpeta Projects está bien organizada: no se encontraron problemas.");
+        return;
+    }
+
+    println!(
+        "Se encontraron {} problemas de organización en Projects:",
+        issues.len()
+    );
+    for issue in &issues {
+        println!("  {} -> {}", issue.path.display(), issue.message);
     }
 }
 
