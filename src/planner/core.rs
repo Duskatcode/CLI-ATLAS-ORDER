@@ -1,6 +1,8 @@
 use std::path::{Path, PathBuf};
 
-use crate::classifier::{classify_extension, is_loose_code, is_sensitive};
+use crate::classifier::{
+    classify_extension, is_loose_code, is_protected_directory_name, is_sensitive,
+};
 use crate::projects::is_project;
 use crate::scanner::{scan_sources, ScanEntry};
 use crate::types::{ActionStatus, Categoria, FileAction};
@@ -46,7 +48,19 @@ fn plan_directory(entry: ScanEntry, filename: &str) -> FileAction {
         );
     }
 
-    let _ = filename;
+    if is_protected_directory_name(filename) {
+        return FileAction::new(
+            entry.path,
+            None,
+            Categoria::Protected,
+            ActionStatus::SkippedProtected,
+            Some(
+                "carpeta con nombre de caché/dato de herramienta externa: posible dependencia por ruta absoluta"
+                    .to_string(),
+            ),
+        );
+    }
+
     FileAction::new(
         entry.path,
         None,
@@ -184,6 +198,19 @@ mod tests {
         let plan = build_plan(std::slice::from_ref(&src));
         assert_eq!(plan[0].categoria, Categoria::Projects);
         assert_eq!(plan[0].status, ActionStatus::SkippedProject);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn carpeta_de_cache_externo_conocido_se_omite() {
+        let src = temp_source("protected-dir");
+        fs::create_dir_all(src.join("huggingface")).unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        assert_eq!(plan[0].categoria, Categoria::Protected);
+        assert_eq!(plan[0].status, ActionStatus::SkippedProtected);
+        assert!(plan[0].destination.is_none());
 
         fs::remove_dir_all(&src).unwrap();
     }

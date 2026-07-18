@@ -40,6 +40,28 @@ pub fn is_loose_code(filename: &str) -> bool {
     }
 }
 
+/// Nombres de carpeta que suelen ser cachés o directorios de datos de
+/// herramientas externas (gestores de paquetes, frameworks de ML,
+/// etc.), casi siempre referenciados por ruta absoluta desde fuera de
+/// Atlas-Order. Nunca se reorganizan, igual que un proyecto o un
+/// archivo sensible.
+const PROTECTED_DIRECTORY_NAMES: &[&str] = &[
+    "huggingface",
+    ".cache",
+    "node_modules",
+    "models",
+    ".ollama",
+    ".npm",
+    ".cargo",
+    ".rustup",
+    ".venv",
+    "venv",
+];
+
+pub fn is_protected_directory_name(name: &str) -> bool {
+    PROTECTED_DIRECTORY_NAMES.contains(&name.to_lowercase().as_str())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -71,5 +93,14 @@ mod tests {
         assert!(is_loose_code("app.py"));
         assert!(is_loose_code("script.sh"));
         assert!(!is_loose_code("foto.png"));
+    }
+
+    #[test]
+    fn detecta_carpetas_protegidas_conocidas() {
+        assert!(is_protected_directory_name("huggingface"));
+        assert!(is_protected_directory_name("HuggingFace"));
+        assert!(is_protected_directory_name("node_modules"));
+        assert!(is_protected_directory_name(".cache"));
+        assert!(!is_protected_directory_name("vacaciones"));
     }
 }

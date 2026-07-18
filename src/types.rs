@@ -11,6 +11,7 @@ pub enum Categoria {
     Installers,
     Projects,
     Sensitive,
+    Protected,
     Review,
 }
 
@@ -26,6 +27,7 @@ impl Categoria {
             Categoria::Installers => "Installers",
             Categoria::Projects => "Projects",
             Categoria::Sensitive => "Sensitive",
+            Categoria::Protected => "Protected",
             Categoria::Review => "Review",
         }
     }
@@ -40,6 +42,7 @@ pub enum ActionStatus {
     Conflict,
     SkippedProject,
     SkippedSensitive,
+    SkippedProtected,
     SkippedUnknown,
     Review,
 }

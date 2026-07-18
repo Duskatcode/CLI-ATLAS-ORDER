@@ -22,6 +22,7 @@ fn status_color(status: ActionStatus) -> Color {
         ActionStatus::Conflict => Color::Red,
         ActionStatus::SkippedProject => Color::Magenta,
         ActionStatus::SkippedSensitive => Color::LightRed,
+        ActionStatus::SkippedProtected => Color::Blue,
         ActionStatus::SkippedUnknown => Color::DarkGray,
         ActionStatus::Review => Color::Yellow,
     }
@@ -33,6 +34,7 @@ fn status_label(status: ActionStatus) -> &'static str {
         ActionStatus::Conflict => "Conflict",
         ActionStatus::SkippedProject => "Project",
         ActionStatus::SkippedSensitive => "Sensitive",
+        ActionStatus::SkippedProtected => "Protected",
         ActionStatus::SkippedUnknown => "Unknown",
         ActionStatus::Review => "Review",
     }
@@ -159,11 +161,12 @@ fn draw_summary_bar(frame: &mut Frame, app: &App, area: Rect) {
     let ratio = ready as f64 / total as f64;
 
     let label = format!(
-        "Ready: {}  Conflict: {}  Projects: {}  Sensitive: {}  Review: {}  Unknown: {}",
+        "Ready: {}  Conflict: {}  Projects: {}  Sensitive: {}  Protected: {}  Review: {}  Unknown: {}",
         ready,
         app.count_by_status(ActionStatus::Conflict),
         app.count_by_status(ActionStatus::SkippedProject),
         app.count_by_status(ActionStatus::SkippedSensitive),
+        app.count_by_status(ActionStatus::SkippedProtected),
         app.count_by_status(ActionStatus::Review),
         app.count_by_status(ActionStatus::SkippedUnknown),
     );
