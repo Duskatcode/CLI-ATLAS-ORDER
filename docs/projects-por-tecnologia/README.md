@@ -66,6 +66,14 @@ Sin cambios en la interfaz: aplica automáticamente en `atlas-order plan`, `atla
   - `carpeta_no_proyecto_dentro_de_projects_no_se_explora_ni_se_categoriza` — una carpeta sin marcadores dentro de `Projects/` se reporta tal cual, sin explorar su contenido en busca de fotos/vídeos.
   - `carpeta_no_proyecto_dentro_de_subcarpeta_de_tecnologia_se_reporta` — lo mismo, un nivel más adentro (dentro de `Projects/Rust/`).
   - `proyecto_ya_en_su_subcarpeta_de_tecnologia_no_genera_ninguna_accion` — un proyecto ya bien ubicado no genera ninguna acción (antes proponía un "movimiento" a su propia ubicación).
+  - `vault_de_notas_suelto_se_protege_y_no_se_propone_mover_a_projects` — un vault de notas suelto en una carpeta fuente normal se protege en su lugar, sin destino.
+  - `vault_de_notas_dentro_de_projects_tambien_se_protege` — lo mismo si el vault ya está dentro de un contenedor `Projects/`.
+
+### Un cuarto bug: el planner no conocía la exclusión de vaults de notas
+
+La auditoría (`audit_projects`) ya excluía vaults de notas (Obsidian y similares, detectados por una carpeta `.obsidian`) de sus avisos — ver `docs/audit-projects/README.md`. Pero esa exclusión vivía únicamente en `audit/mod.rs`; el planner (`planner/core.rs`), que es el que de verdad decide qué mover, no la conocía. Como un vault versionado con git cumple los marcadores de `is_project()`, el planner lo detectaba como "un proyecto de código" y proponía moverlo a `Projects/Other/<nombre>` — deshaciendo silenciosamente la decisión explícita del usuario de mantener su vault en `Documents/` sin reorganizar.
+
+La solución: `is_note_vault()` se movió de `audit/mod.rs` a `projects/detector.rs` (exportado también desde `projects/mod.rs`), y ambos módulos importan la misma función en vez de mantener copias duplicadas. En el planner, un vault detectado se clasifica como `Categoria::Protected`/`ActionStatus::SkippedProtected` (se protege, nunca se mueve, nunca se ofrece como proyecto) tanto si está suelto en una carpeta fuente normal como si ya está dentro de un contenedor `Projects/` (por ejemplo, por una reorganización previa). Verificado contra el vault real del usuario en `~/Documents/Obsidian Vault`: `atlas-order plan` ya no lo propone mover.
 
 ## Decisiones de diseño
 

@@ -54,6 +54,17 @@ fn looks_like_raw_git_store(dir: &Path) -> bool {
     dir.join("objects").is_dir() && dir.join("index").is_file()
 }
 
+/// Un vault de notas (Obsidian y similares dejan una carpeta
+/// `.obsidian`) versionado con git es, para `is_project`, "un
+/// proyecto" — y con razón: nunca debe reorganizarse ni dispersarse.
+/// Pero no es software, así que no tiene tecnología ni debería
+/// proponerse moverlo a `Projects/`. Se usa tanto en el planner (para
+/// no ofrecer moverlo ahí) como en `audit` (para no pedirle que se
+/// organice por tecnología).
+pub fn is_note_vault(path: &Path) -> bool {
+    path.join(".obsidian").is_dir()
+}
+
 fn has_project_marker(dir: &Path, depth: u32) -> bool {
     if depth > MAX_DEPTH {
         return false;
@@ -147,6 +158,22 @@ mod tests {
         let dir = temp_dir("objects-only");
         fs::create_dir_all(dir.join("objects")).unwrap();
         assert!(!is_project(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn detecta_vault_de_notas_por_carpeta_obsidian() {
+        let dir = temp_dir("vault");
+        fs::create_dir_all(dir.join(".obsidian")).unwrap();
+        assert!(is_note_vault(&dir));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn carpeta_normal_no_es_vault() {
+        let dir = temp_dir("not-a-vault");
+        fs::write(dir.join("foto.png"), "").unwrap();
+        assert!(!is_note_vault(&dir));
         fs::remove_dir_all(&dir).unwrap();
     }
 }

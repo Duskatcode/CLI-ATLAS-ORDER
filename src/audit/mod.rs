@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::projects::{detect_technology, is_project, Technology};
+use crate::projects::{detect_technology, is_note_vault, is_project, Technology};
 use crate::types::Categoria;
 
 /// Un problema encontrado al auditar `Projects/`: nunca se corrige
@@ -63,15 +63,6 @@ fn audit_container(projects_dir: &Path, issues: &mut Vec<AuditIssue>) {
             None => audit_loose_entry(path, issues),
         }
     }
-}
-
-/// Una carpeta versionada con git pero que en realidad es un vault de
-/// notas (Obsidian y similares dejan una carpeta `.obsidian`), no un
-/// proyecto de código. `is_project` la protege igual (nunca se toca,
-/// nunca se dispersa: eso es correcto y deseable), pero no tiene
-/// sentido pedirle que se organice por tecnología de programación.
-fn is_note_vault(path: &Path) -> bool {
-    path.join(".obsidian").is_dir()
 }
 
 /// Una carpeta directamente dentro de `Projects/` que no es ninguna

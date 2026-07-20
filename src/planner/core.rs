@@ -5,7 +5,7 @@ use crate::classifier::{
     classify_extension, is_backup_name, is_loose_code, is_protected_directory_name, is_sensitive,
     sensitive_keyword_in_name,
 };
-use crate::projects::{detect_technology, is_project, Technology};
+use crate::projects::{detect_technology, is_note_vault, is_project, Technology};
 use crate::scanner::{scan_sources, ScanEntry};
 use crate::types::{ActionStatus, Categoria, FileAction};
 
@@ -166,6 +166,26 @@ fn plan_directory(
         return;
     }
 
+    // Un vault de notas (Obsidian y similares) está versionado con
+    // git, así que is_project() lo detectaría como "un proyecto" —
+    // correcto en el sentido de que nunca debe reorganizarse, pero no
+    // tiene tecnología ni debería proponerse moverlo a Projects/: no
+    // es software. Se protege igual (nunca se toca) pero se queda
+    // donde está.
+    if is_note_vault(&entry.path) {
+        actions.push(FileAction::new(
+            entry.path,
+            None,
+            Categoria::Protected,
+            ActionStatus::SkippedProtected,
+            Some(
+                "vault de notas (versionado con git): se protege, pero no se reorganiza como proyecto de código"
+                    .to_string(),
+            ),
+        ));
+        return;
+    }
+
     if is_project(&entry.path) {
         // El destino se calcula igual que para un archivo (dentro de
         // la fuente local), pero anidando además una subcarpeta por
@@ -283,6 +303,20 @@ fn plan_directory_inside_projects(
                 ),
             ));
         }
+        return;
+    }
+
+    if is_note_vault(&entry.path) {
+        actions.push(FileAction::new(
+            entry.path,
+            None,
+            Categoria::Protected,
+            ActionStatus::SkippedProtected,
+            Some(
+                "vault de notas dentro de Projects/: no es un proyecto de código, no se reorganiza por tecnología"
+                    .to_string(),
+            ),
+        ));
         return;
     }
 
@@ -796,6 +830,40 @@ mod tests {
             .find(|action| action.source == src.join("foto.png"))
             .unwrap();
         assert_eq!(file_action.status, ActionStatus::Conflict);
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn vault_de_notas_suelto_se_protege_y_no_se_propone_mover_a_projects() {
+        let src = temp_source("vault-loose");
+        let vault = src.join("Mi Vault");
+        fs::create_dir_all(vault.join(".git")).unwrap();
+        fs::create_dir_all(vault.join(".obsidian")).unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        let action = plan.iter().find(|a| a.source == vault).unwrap();
+
+        assert_eq!(action.categoria, Categoria::Protected);
+        assert_eq!(action.status, ActionStatus::SkippedProtected);
+        assert!(action.destination.is_none());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn vault_de_notas_dentro_de_projects_tambien_se_protege() {
+        let src = temp_source("vault-inside-projects");
+        let vault = src.join("Projects").join("Mi Vault");
+        fs::create_dir_all(vault.join(".git")).unwrap();
+        fs::create_dir_all(vault.join(".obsidian")).unwrap();
+
+        let plan = build_plan(std::slice::from_ref(&src));
+        let action = plan.iter().find(|a| a.source == vault).unwrap();
+
+        assert_eq!(action.categoria, Categoria::Protected);
+        assert_eq!(action.status, ActionStatus::SkippedProtected);
+        assert!(action.destination.is_none());
 
         fs::remove_dir_all(&src).unwrap();
     }
