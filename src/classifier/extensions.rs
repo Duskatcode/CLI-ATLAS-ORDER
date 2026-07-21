@@ -12,8 +12,14 @@ pub fn classify_extension(extension: &str) -> Option<Categoria> {
             Some(Categoria::Videos)
         }
 
+        // Nota: ".key" (Keynote) NO está aquí a propósito, aunque es
+        // una extensión de documento válida: `is_sensitive` (ver
+        // classifier/category.rs) trata ".key" como clave privada y
+        // se evalúa antes que esta función en el planner, así que
+        // cualquier archivo ".key" siempre termina en Sensitive de
+        // todas formas — incluirlo aquí sería código muerto.
         "pdf" | "txt" | "rtf" | "csv" | "docx" | "doc" | "xlsx" | "xls" | "pptx" | "ppt"
-        | "pages" | "numbers" | "key" | "epub" | "mobi" | "md" => Some(Categoria::Documents),
+        | "pages" | "numbers" | "epub" | "mobi" | "md" => Some(Categoria::Documents),
 
         "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "wma" | "aif" | "aiff" => {
             Some(Categoria::Audio)

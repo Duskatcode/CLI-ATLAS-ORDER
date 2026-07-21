@@ -29,8 +29,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         MainContent::Plan {
             actions,
             confirm_apply: true,
+            ignored,
             ..
-        } => draw_confirm_apply_popup(frame, actions),
+        } => draw_confirm_apply_popup(frame, actions, ignored),
         MainContent::ConfirmProjects {
             projects, current, ..
         } => draw_confirm_project_popup(frame, projects, *current),
@@ -149,8 +150,9 @@ fn draw_main_content(frame: &mut Frame, app: &mut App, area: Rect) {
         MainContent::Plan {
             actions,
             list_state,
+            ignored,
             ..
-        } => draw_plan(frame, area, actions, list_state),
+        } => draw_plan(frame, area, actions, list_state, ignored),
         MainContent::ConfirmProjects {
             projects, current, ..
         } => draw_projects_progress(frame, area, projects, *current),
@@ -276,7 +278,13 @@ fn draw_scan(
     frame.render_stateful_widget(list, area, list_state);
 }
 
-fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: &mut ListState) {
+fn draw_plan(
+    frame: &mut Frame,
+    area: Rect,
+    actions: &[FileAction],
+    list_state: &mut ListState,
+    ignored: &std::collections::HashSet<usize>,
+) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Min(0)])
@@ -284,7 +292,7 @@ fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: 
 
     let summary = Paragraph::new(Line::from(Span::styled(
         format!(
-            "Ready: {}  Conflict: {}  Projects: {}  Sensitive: {}  Protected: {}  Backup: {}  Review: {}  Unknown: {}",
+            "Ready: {}  Conflict: {}  Projects: {}  Sensitive: {}  Protected: {}  Backup: {}  Review: {}  Unknown: {}  Ignorados: {}",
             App::count_by_status(actions, ActionStatus::Ready),
             App::count_by_status(actions, ActionStatus::Conflict),
             App::count_by_status(actions, ActionStatus::SkippedProject),
@@ -293,6 +301,7 @@ fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: 
             App::count_by_status(actions, ActionStatus::SkippedBackup),
             App::count_by_status(actions, ActionStatus::Review),
             App::count_by_status(actions, ActionStatus::SkippedUnknown),
+            ignored.len(),
         ),
         Style::default().fg(Color::DarkGray),
     )));
@@ -308,18 +317,36 @@ fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: 
 
     let items: Vec<ListItem> = actions
         .iter()
-        .map(|action| {
-            let color = status_color(action.status);
-            let label = status_label(action.status);
+        .enumerate()
+        .map(|(i, action)| {
+            let is_ignored = ignored.contains(&i);
+            let color = if is_ignored {
+                Color::DarkGray
+            } else {
+                status_color(action.status)
+            };
+            let label = if is_ignored {
+                "Ignored"
+            } else {
+                status_label(action.status)
+            };
             let destination = action
                 .destination
                 .as_ref()
                 .map(|d| d.display().to_string())
                 .unwrap_or_else(|| "(sin destino)".to_string());
 
+            let source_style = if is_ignored {
+                Style::default()
+                    .fg(Color::DarkGray)
+                    .add_modifier(Modifier::CROSSED_OUT)
+            } else {
+                Style::default()
+            };
+
             let line = Line::from(vec![
                 Span::styled(format!("[{label:<9}] "), Style::default().fg(color)),
-                Span::raw(action.source.display().to_string()),
+                Span::styled(action.source.display().to_string(), source_style),
                 Span::styled(" -> ", Style::default().fg(Color::DarkGray)),
                 Span::styled(destination, Style::default().fg(Color::DarkGray)),
             ]);
@@ -327,7 +354,7 @@ fn draw_plan(frame: &mut Frame, area: Rect, actions: &[FileAction], list_state: 
         })
         .collect();
 
-    let title = format!("Plan ({} elementos)", actions.len());
+    let title = format!("Plan ({} elementos) — i: ignorar/restaurar", actions.len());
     let list = List::new(items)
         .block(focused_block(&title, true))
         .highlight_symbol("❯ ")
@@ -577,11 +604,17 @@ fn yes_no_line(yes_label: &str) -> Line<'static> {
     ])
 }
 
-fn draw_confirm_apply_popup(frame: &mut Frame, actions: &[FileAction]) {
-    let has_ready = actions
+fn draw_confirm_apply_popup(
+    frame: &mut Frame,
+    actions: &[FileAction],
+    ignored: &std::collections::HashSet<usize>,
+) {
+    let ready_count = actions
         .iter()
-        .any(|action| action.status == ActionStatus::Ready);
-    let ready_count = App::count_by_status(actions, ActionStatus::Ready);
+        .enumerate()
+        .filter(|(i, action)| action.status == ActionStatus::Ready && !ignored.contains(i))
+        .count();
+    let has_ready = ready_count > 0;
     let area = popup_area(frame.area(), 7);
 
     let lines = if has_ready {

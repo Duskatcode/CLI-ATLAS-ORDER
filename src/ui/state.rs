@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
@@ -124,6 +125,11 @@ pub enum MainContent {
         /// Si es `true`, venimos de "Apply": aparece un popup de
         /// confirmación y/n antes de mover nada.
         confirm_apply: bool,
+        /// Índices (sobre `actions`) que el usuario marcó para no
+        /// tocar en esta sesión, con `i`. Solo vive en memoria: un
+        /// nuevo `Plan`/`Apply` vuelve a calcular el plan desde cero
+        /// y empieza sin nada ignorado.
+        ignored: HashSet<usize>,
     },
     /// Segunda fase de `Apply`: preguntar, una por una, si mover cada
     /// carpeta de proyecto detectada. Nunca hay "sí a todos".
@@ -131,6 +137,10 @@ pub enum MainContent {
         projects: Vec<FileAction>,
         current: usize,
         moved_so_far: Vec<MoveRecord>,
+        /// Cuántos archivos `Ready` fallaron al moverse en la primera
+        /// fase (antes de llegar a esta pantalla). Se arrastra hasta
+        /// `finish_apply` para que el resumen final no lo pierda.
+        failed_so_far: usize,
     },
     /// No hay ningún log de aplicación pendiente de deshacer.
     UndoEmpty(String),
@@ -348,6 +358,7 @@ impl App {
                     actions,
                     list_state,
                     confirm_apply: kind == ActionKind::Apply,
+                    ignored: HashSet::new(),
                 };
                 self.focus = Focus::MainList;
             }
@@ -443,7 +454,8 @@ impl App {
         let MainContent::Plan {
             actions,
             confirm_apply,
-            ..
+            ignored,
+            list_state,
         } = &self.main_content
         else {
             return;
@@ -451,11 +463,18 @@ impl App {
         let confirm_apply = *confirm_apply;
         let has_ready = actions
             .iter()
-            .any(|action| action.status == ActionStatus::Ready);
+            .enumerate()
+            .any(|(i, action)| action.status == ActionStatus::Ready && !ignored.contains(&i));
+        let selected = list_state.selected();
 
         match key {
             KeyCode::Up | KeyCode::Char('k') => self.move_plan_selection(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_plan_selection(1),
+            KeyCode::Char('i') => {
+                if let Some(index) = selected {
+                    self.toggle_ignore_plan_item(index);
+                }
+            }
             KeyCode::Char('y') if confirm_apply && has_ready => self.apply_ready_files(),
             KeyCode::Char('n') if confirm_apply => self.return_to_sidebar(),
             KeyCode::Esc | KeyCode::Char('q') => self.return_to_sidebar(),
@@ -475,19 +494,42 @@ impl App {
         move_list_selection(list_state, actions.len(), delta);
     }
 
-    /// Primera fase de `Apply`: mueve los archivos `Ready`. Si además
-    /// hay carpetas de proyecto detectadas, pasa a preguntarlas una
+    /// Marca/desmarca un elemento del plan como "ignorado": nunca se
+    /// mueve en esta sesión, sin importar su estado (`Ready` o una
+    /// carpeta de proyecto detectada). Es puramente en memoria — un
+    /// nuevo `Plan`/`Apply` lo olvida, igual que el resto del plan.
+    fn toggle_ignore_plan_item(&mut self, index: usize) {
+        let MainContent::Plan { ignored, .. } = &mut self.main_content else {
+            return;
+        };
+        if !ignored.remove(&index) {
+            ignored.insert(index);
+        }
+    }
+
+    /// Primera fase de `Apply`: mueve los archivos `Ready` que no
+    /// hayan sido marcados como ignorados. Si además hay carpetas de
+    /// proyecto detectadas (y no ignoradas), pasa a preguntarlas una
     /// por una; si no, cierra la operación de una vez.
     fn apply_ready_files(&mut self) {
-        let MainContent::Plan { actions, .. } = &self.main_content else {
+        let MainContent::Plan {
+            actions, ignored, ..
+        } = &self.main_content
+        else {
             return;
         };
 
-        let result = apply_ready_actions(actions);
-        let projects: Vec<FileAction> = actions
+        let considered: Vec<FileAction> = actions
             .iter()
+            .enumerate()
+            .filter(|(i, _)| !ignored.contains(i))
+            .map(|(_, action)| action.clone())
+            .collect();
+
+        let result = apply_ready_actions(&considered);
+        let projects: Vec<FileAction> = considered
+            .into_iter()
             .filter(|action| action.status == ActionStatus::SkippedProject)
-            .cloned()
             .collect();
 
         if projects.is_empty() {
@@ -497,6 +539,7 @@ impl App {
                 projects,
                 current: 0,
                 moved_so_far: result.moved,
+                failed_so_far: result.failed.len(),
             };
         }
     }
@@ -528,6 +571,7 @@ impl App {
             projects,
             current,
             moved_so_far,
+            ..
         } = &mut self.main_content
         else {
             return;
@@ -560,12 +604,15 @@ impl App {
     }
 
     fn finalize_confirm_projects(&mut self) {
-        let MainContent::ConfirmProjects { moved_so_far, .. } =
-            std::mem::replace(&mut self.main_content, MainContent::Welcome)
+        let MainContent::ConfirmProjects {
+            moved_so_far,
+            failed_so_far,
+            ..
+        } = std::mem::replace(&mut self.main_content, MainContent::Welcome)
         else {
             return;
         };
-        self.finish_apply(moved_so_far, 0);
+        self.finish_apply(moved_so_far, failed_so_far);
     }
 
     fn finish_apply(&mut self, moved: Vec<MoveRecord>, failed_count: usize) {
@@ -692,5 +739,127 @@ fn move_list_selection(list_state: &mut ListState, len: usize, delta: i32) {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Categoria;
+    use std::fs;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "atlas-order-ui-state-test-{name}-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn ready_action(source: PathBuf, destination: PathBuf) -> FileAction {
+        FileAction::new(
+            source,
+            Some(destination),
+            Categoria::Images,
+            ActionStatus::Ready,
+            None,
+        )
+    }
+
+    fn plan_app(actions: Vec<FileAction>) -> App {
+        let mut app = App::new();
+        let mut list_state = ListState::default();
+        list_state.select(Some(0));
+        app.main_content = MainContent::Plan {
+            actions,
+            list_state,
+            confirm_apply: true,
+            ignored: HashSet::new(),
+        };
+        app
+    }
+
+    #[test]
+    fn ignorar_un_elemento_lo_excluye_de_apply() {
+        let src = temp_dir("ignore-apply");
+        let a = src.join("a.png");
+        let b = src.join("b.png");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        let dest_dir = src.join("Images");
+
+        let actions = vec![
+            ready_action(a.clone(), dest_dir.join("a.png")),
+            ready_action(b.clone(), dest_dir.join("b.png")),
+        ];
+        let mut app = plan_app(actions);
+
+        // Selecciona e ignora el primer elemento (a.png).
+        app.toggle_ignore_plan_item(0);
+        app.apply_ready_files();
+
+        assert!(a.exists(), "el archivo ignorado no debería haberse movido");
+        assert!(!b.exists(), "el archivo no ignorado sí debería moverse");
+        assert!(dest_dir.join("b.png").exists());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn ignorar_dos_veces_restaura_el_elemento() {
+        let src = temp_dir("ignore-toggle");
+        let a = src.join("a.png");
+        fs::write(&a, "").unwrap();
+        let dest_dir = src.join("Images");
+
+        let actions = vec![ready_action(a.clone(), dest_dir.join("a.png"))];
+        let mut app = plan_app(actions);
+
+        app.toggle_ignore_plan_item(0);
+        app.toggle_ignore_plan_item(0);
+        app.apply_ready_files();
+
+        assert!(!a.exists(), "tras des-ignorar, el archivo sí debe moverse");
+        assert!(dest_dir.join("a.png").exists());
+
+        fs::remove_dir_all(&src).unwrap();
+    }
+
+    #[test]
+    fn fallo_al_mover_ready_no_se_pierde_cuando_hay_proyectos_pendientes() {
+        let src = temp_dir("failed-count-with-projects");
+        // El origen no existe: `move_path` fallará al intentar
+        // moverlo, así que `apply_ready_actions` debe reportarlo en
+        // `failed`.
+        let missing = src.join("no-existe.png");
+        let dest_dir = src.join("Images");
+
+        let project_src = src.join("mi-proyecto");
+        fs::create_dir_all(&project_src).unwrap();
+        let project_dest = src.join("Projects").join("Other").join("mi-proyecto");
+        let project = FileAction::new(
+            project_src,
+            Some(project_dest),
+            Categoria::Projects,
+            ActionStatus::SkippedProject,
+            None,
+        );
+
+        let actions = vec![
+            ready_action(missing, dest_dir.join("no-existe.png")),
+            project,
+        ];
+        let mut app = plan_app(actions);
+
+        app.apply_ready_files();
+
+        let MainContent::ConfirmProjects { failed_so_far, .. } = &app.main_content else {
+            panic!("se esperaba pasar a ConfirmProjects (hay un proyecto pendiente)");
+        };
+        assert_eq!(*failed_so_far, 1);
+
+        fs::remove_dir_all(&src).unwrap();
     }
 }

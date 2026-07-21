@@ -68,6 +68,21 @@ Salir      -> cerrar Atlas-Order
 3. **Flash de la barra de Estado** — ahora también se dispara tras `Undo`, no solo tras `Apply`.
 4. **Cursor `❯`** — en el sidebar y en las listas de Scan/Plan/Duplicates.
 
+## Editar el plan: ignorar elementos antes de aplicar
+
+Dentro de la lista de `Plan` (y de la primera pantalla de `Apply`, que reutiliza el mismo panel), la tecla `i` marca/desmarca el elemento seleccionado como "ignorado". Un elemento ignorado nunca se mueve, sin importar su estado — ni siquiera si es `Ready` o una carpeta de proyecto detectada.
+
+- **Es puramente de esta sesión de pantalla**, no de config: vive en un `HashSet<usize>` dentro de `MainContent::Plan`. Un nuevo `Plan` o `Apply` recalcula el plan desde cero (nuevo `dispatch`) y empieza sin nada ignorado — no hay ningún archivo persistente involucrado.
+- El resumen superior del panel (`Ready: N  Conflict: N  ... Ignorados: N`) y el popup de confirmación de `Apply` (`¿Mover N archivos Ready?`) descuentan los elementos ignorados en tiempo real.
+- Visualmente, un elemento ignorado se muestra con la etiqueta `[Ignored]` y el origen tachado, en gris.
+- La segunda fase de `Apply` (`ConfirmProjects`, una confirmación por carpeta de proyecto) también respeta lo ignorado: un proyecto ignorado en el panel de `Plan` nunca llega a preguntarse.
+
+## Bug corregido: el conteo de fallos se perdía si había proyectos pendientes
+
+`apply_ready_files` movía los archivos `Ready` y, si además había carpetas de proyecto detectadas, pasaba a `ConfirmProjects` — pero solo llevaba `result.moved` a ese estado; `result.failed` se descartaba. `finalize_confirm_projects` terminaba llamando `finish_apply(moved_so_far, 0)`, con el conteo de fallos fijo a `0` sin importar cuántos archivos `Ready` hubieran fallado de verdad (p. ej. un error de permisos). El resumen final ("Apply: N movidos correctamente") ocultaba el fallo por completo cuando, en el mismo `Apply`, también había al menos un proyecto detectado.
+
+Se corrigió agregando `failed_so_far: usize` a `MainContent::ConfirmProjects`, calculado una vez en `apply_ready_files` y arrastrado sin cambios hasta `finish_apply` en `finalize_confirm_projects`. Cubierto por el test `ui::state::tests::fallo_al_mover_ready_no_se_pierde_cuando_hay_proyectos_pendientes`.
+
 ## Verificación manual
 
 No hay tests automatizados para el loop de eventos ni el render. Se verificó end-to-end en `tmux`, con un `$HOME` temporal (nunca se tocaron carpetas reales de ningún usuario), cubriendo las seis acciones en una sola sesión:
